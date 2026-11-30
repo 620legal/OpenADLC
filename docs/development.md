@@ -176,7 +176,11 @@ Needs you, a repository's Releases, a host check's page, Costs and an item's
 open pull request each open with a collapsible strip of three or four steps
 and a link to the record behind them (`HowThisWorks`,
 `apps/console/src/components/how-this-works.tsx`). The wording of all five is
-in that file's `HOW_THIS_WORKS`, so it is reviewed in one place; each step is
+in `HOW_THIS_WORKS`, in `apps/console/src/lib/how-this-works.ts`, so it is
+reviewed in one place. It is kept apart from the component because a server
+page cannot read a constant from a `'use client'` module: it reads as
+`undefined`, and the Releases, Costs and host check pages failed on every load
+that way (#420). Each step is
 a fact its linked ADR or `AGENTS.md` states, and changes when that record
 does. Links go to OpenADLC's file on GitHub, since the console does not serve
 `docs/`, and a test fails for a link to a file the repository does not have.
