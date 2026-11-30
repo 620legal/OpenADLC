@@ -4,8 +4,9 @@ import { dirname, join } from 'node:path';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DOCS_BASE, HOW_THIS_WORKS } from '@/lib/how-this-works';
 import { stripKey } from '@/lib/how-this-works-preferences';
-import { DOCS_BASE, HOW_THIS_WORKS, HowThisWorks } from './how-this-works';
+import { HowThisWorks } from './how-this-works';
 import { ViewerProvider } from './viewer';
 
 /**
