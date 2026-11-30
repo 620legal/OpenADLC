@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AppShell } from '@/components/app-header';
-import { HOW_THIS_WORKS, HowThisWorks } from '@/components/how-this-works';
+import { HowThisWorks } from '@/components/how-this-works';
 import { ItemView } from '@/components/item-view';
 import { NEEDS_YOU_PAGE, NeedsList, OthersWaitingList, type CardKeys, type OpenBot, type OpenItem } from '@/components/needs-you';
 import { ThreadPanel } from '@/components/thread-panel';
@@ -12,6 +12,7 @@ import type { AttentionItem, CrewMember } from '@/lib/api';
 import { groupCounts, groupOf, othersWaiting, waiting as waitingOf, type AttentionGroup } from '@/lib/attention-card';
 import { findBot } from '@/lib/bot-label';
 import type { HeaderData } from '@/lib/header';
+import { HOW_THIS_WORKS } from '@/lib/how-this-works';
 import { needsYouKey } from '@/lib/keys';
 
 /**

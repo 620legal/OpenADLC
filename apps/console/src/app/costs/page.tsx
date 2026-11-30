@@ -2,12 +2,13 @@ import Link from 'next/link';
 import { AppShell } from '@/components/app-header';
 import { BridgeDown } from '@/components/bridge-down';
 import { CiMinutes } from '@/components/ci-minutes';
-import { HOW_THIS_WORKS, HowThisWorks } from '@/components/how-this-works';
+import { HowThisWorks } from '@/components/how-this-works';
 import { Chip } from '@/components/ui/chip';
 import { tokenCount, UsageChart, type UsageChartMode } from '@/components/usage-chart';
 import { api, USAGE_RANGES, type CostUsageView, type UsageFigures, type UsageRange, type UsageShare } from '@/lib/api';
 import { labelIn, type BotLabel } from '@/lib/bot-label';
 import { spendLevel } from '@/lib/header';
+import { HOW_THIS_WORKS } from '@/lib/how-this-works';
 import { readHeader } from '@/lib/read-header';
 
 export const dynamic = 'force-dynamic';

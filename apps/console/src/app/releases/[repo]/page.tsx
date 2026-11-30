@@ -2,11 +2,12 @@ import { notFound } from 'next/navigation';
 import { AppShell } from '@/components/app-header';
 import { BridgeDown } from '@/components/bridge-down';
 import { CutRelease } from '@/components/cut-release';
-import { HOW_THIS_WORKS, HowThisWorks } from '@/components/how-this-works';
+import { HowThisWorks } from '@/components/how-this-works';
 import { PrepareVersion, Preparing } from '@/components/prepare-version';
 import { ReleaseReadiness } from '@/components/release-readiness';
 import { api, type ReleaseView } from '@/lib/api';
 import { BridgeAnswered } from '@/lib/bridge-answered';
+import { HOW_THIS_WORKS } from '@/lib/how-this-works';
 import { readHeader } from '@/lib/read-header';
 
 export const dynamic = 'force-dynamic';
