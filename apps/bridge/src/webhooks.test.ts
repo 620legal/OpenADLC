@@ -5639,7 +5639,7 @@ describe('a pull request for an issue', () => {
     it('takes no lease while another issue being built holds its paths, and still asks the reviewers', async () => {
       const { issues, leases } = await import('@openadlc/db');
       vi.mocked(leases.listActiveLeases).mockResolvedValue([{ id: 'lease-9', issueNumber: 9, botId: 'bot-builder', declaredPaths: ['src/**'] }] as never);
-      vi.mocked(issues.workInFlight).mockResolvedValueOnce([{ number: 9, paths: ['src/**'], building: true }]);
+      vi.mocked(issues.workInFlight).mockResolvedValueOnce([{ number: 9, paths: ['src/**'], changedPaths: [], building: true }]);
       const { receive, reviewing } = reopened();
 
       await receive(false);
@@ -5652,7 +5652,7 @@ describe('a pull request for an issue', () => {
     it('takes the lease again while another issue only in review holds its paths', async () => {
       const { issues, leases } = await import('@openadlc/db');
       vi.mocked(leases.listActiveLeases).mockResolvedValue([{ id: 'lease-9', issueNumber: 9, botId: 'bot-builder', declaredPaths: ['src/**'] }] as never);
-      vi.mocked(issues.workInFlight).mockResolvedValueOnce([{ number: 9, paths: ['src/app.ts'], building: false }]);
+      vi.mocked(issues.workInFlight).mockResolvedValueOnce([{ number: 9, paths: ['src/app.ts'], changedPaths: [], building: false }]);
       const { receive } = reopened();
 
       await receive(false);
