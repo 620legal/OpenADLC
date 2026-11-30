@@ -77,7 +77,7 @@ import { recordDesignMemory, type CommentSignature } from './design-memory.js';
 import { recordSecurityReview } from './security-findings.js';
 import { NO_TESTING_URL, openQaRun, qaTarget, taskGaveUp } from './scheduler.js';
 import { stageAfterIntake, type StageHandoff } from './stage-handoff.js';
-import { retakeLease, SendBack } from './send-back.js';
+import { retakeLease, SendBack, type PathPolicyReader } from './send-back.js';
 import { chooseIssueText, editNotTaken } from './vouched-text.js';
 import { workflowFile, type DeployPipeline, type RevertOutcome } from './deploy-pipeline.js';
 import { crewApprovedHead, type HostCheckService } from './host-check-service.js';
@@ -329,6 +329,12 @@ export class Webhooks {
 
   useHostChecks(service: Pick<HostCheckService, 'request' | 'cancel'>): void {
     this.hostChecks = service;
+  }
+
+  /** The repository's path policy as the dispatcher reads it, when delivery rules are known; else `retakeLease` reads the stored rules. */
+  private pathPolicyReader(): PathPolicyReader | null {
+    const delivery = this.delivery;
+    return delivery ? async (repo) => (await delivery.get(repo)).rules.paths : null;
   }
 
   /** Set once both exist (`main.ts`); absent, a merge starts no deploy here. */
@@ -2469,7 +2475,7 @@ export class Webhooks {
       // Closing it released the lease; reopened, nothing took it back, and
       // the next request for changes found none and opened no patch round.
       if (!lease && payload.action === 'reopened') {
-        const retaken = await retakeLease({ repo, issueNumber: forIssue, prNumber: pr.number, crew: await bots.listBots().catch(() => []), reason: `#${pr.number} was reopened` });
+        const retaken = await retakeLease({ repo, issueNumber: forIssue, prNumber: pr.number, crew: await bots.listBots().catch(() => []), reason: `#${pr.number} was reopened`, pathPolicy: this.pathPolicyReader() });
         if (retaken.why) console.log(`[bridge] ${repoFullName}#${pr.number} was reopened, and its lease was not taken again: ${retaken.why}`);
       }
     }

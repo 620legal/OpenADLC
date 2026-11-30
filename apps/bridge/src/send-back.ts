@@ -2,17 +2,20 @@ import { audit, bots, deployRuns, issues, leases, listEventsOfType, listEventsOf
 import type { GitHubClient } from '@openadlc/github';
 import {
   CI_LABEL,
+  DEFAULT_PATH_POLICY,
   STAGE_COLUMN_TITLES,
   STAGE_KEYS,
-  pathsOverlap,
+  deliveryRulesFrom,
   previousStage,
   inertMarkup,
   renderMarker,
   type ContextDocument,
   type Lease,
+  type PathPolicy,
   type StageKey,
   type TaskKind,
 } from '@openadlc/shared';
+import { blockingOverlaps, overlapReason } from '@openadlc/dispatcher';
 import { reviewLimits, type Automation } from './automation.js';
 import type { BridgeConfig } from './config.js';
 import type { MergeLine } from './merge-line.js';
@@ -76,7 +79,12 @@ export interface SendBackDeps {
   dispatchRuns?: { soon(reason: string): void } | null;
   /** Reads GitHub as the automation account, for the merge line's and CI's send-backs. */
   client?: (() => Promise<GitHubClient | null>) | null;
+  /** The repository's path policy, as the dispatcher is given it, for `retakeLease`; see `RecoveryDeps.pathPolicy`. */
+  pathPolicy?: PathPolicyReader;
 }
+
+/** Reads a repository's path policy: `.github/openadlc.yml` through the delivery rules, as main.ts wires it. */
+export type PathPolicyReader = (repo: { id: string; name: string; fullName: string; defaultBranch: string }) => Promise<PathPolicy>;
 
 /** What a held round reads of its pull request. */
 type HeldPull = Awaited<ReturnType<GitHubClient['getPullRequest']>>;
@@ -101,7 +109,15 @@ const refuse = (reason: string): SendBackResult => ({ sent: false, reason });
  * and only while that is still right: the issue is on the board in Review or
  * Build (one closed unmerged has been forgotten by the reconciler, and
  * reviving its work would be wrong), its builder is still in the crew, and no
- * other lease has taken any of its paths since. Otherwise, why not.
+ * other work in flight holds its paths by the rule the dispatcher leases by
+ * (`blockingOverlaps`): an exclusive path held by any in-flight issue, or an
+ * ordinary path whose holder is being built. Otherwise, why not.
+ *
+ * It refused on any overlap with another active lease. The dispatcher had
+ * leased that other issue because this one was only in review, so a request
+ * for changes here then opened no patch round, and the work waited until the
+ * other merged or closed. Holding on exactly what the dispatcher holds on
+ * keeps the retake from ever being wider than it.
  */
 export async function retakeLease(input: {
   repo: { id: string; name: string };
@@ -109,6 +125,8 @@ export async function retakeLease(input: {
   prNumber: number;
   crew: readonly { id: string; name: string }[];
   reason: string;
+  /** The repository's path policy; without it, the stored rules, as `dispatcherWouldStart` reads them. */
+  pathPolicy?: PathPolicyReader | null;
 }): Promise<{ lease: Lease; why: null } | { lease: null; why: string }> {
   const { repo, issueNumber, prNumber } = input;
   const no = (why: string) => ({ lease: null, why }) as const;
@@ -120,16 +138,31 @@ export async function retakeLease(input: {
   if (last.state !== 'released') return no(`the last lease on #${issueNumber} for #${prNumber} is ${last.state}, not released`);
   const builder = input.crew.find((bot) => bot.id === last.botId);
   if (!builder) return no(`the builder that held #${issueNumber} is no longer in the crew`);
-  const taken = (await leases.listActiveLeases(repo.id).catch(() => [])).find(
-    (other) => other.issueNumber !== issueNumber && pathsOverlap(other.declaredPaths, last.declaredPaths),
-  );
-  if (taken) return no(`#${taken.issueNumber} now holds paths #${issueNumber} declared`);
+  const others = (await issues.workInFlight(repo.id).catch(() => [])).filter((work) => work.number !== issueNumber);
+  const collisions = blockingOverlaps(last.declaredPaths, others, await policyFor(repo, input.pathPolicy ?? null));
+  if (collisions.length > 0) return no(overlapReason(collisions));
   const lease = await leases
     .reacquireForPullRequest({ repoId: repo.id, issueNumber, prNumber, actor: 'bridge', reason: input.reason })
     .catch(() => null);
   if (!lease) return no(`another lease now holds #${issueNumber}, or the lease could not be written`);
   console.log(`[bridge] ${repo.name}#${issueNumber}: took the lease again for #${prNumber} (${input.reason})`);
   return { lease, why: null };
+}
+
+/**
+ * The path policy the dispatcher would hold this repository to: the reader's
+ * (`.github/openadlc.yml`) when one is given and the repository is known, else
+ * the stored rules; and the default when a read fails, as `dispatcherWouldStart`
+ * does.
+ */
+async function policyFor(repo: { id: string; name: string }, reader: PathPolicyReader | null): Promise<PathPolicy> {
+  try {
+    const row = reader ? await repos.getRepoByName(repo.name) : null;
+    if (reader && row) return await reader(row);
+    return deliveryRulesFrom(null, (await repos.getDelivery(repo.id))?.deliveryRules ?? null).paths;
+  } catch {
+    return DEFAULT_PATH_POLICY;
+  }
 }
 
 export class SendBack {
@@ -407,7 +440,7 @@ export class SendBack {
     // the reconciler let the lease go. Taken again where it still can be.
     let why: string | null = null;
     if (!found && issueNumber) {
-      const retaken = await retakeLease({ repo, issueNumber, prNumber: pr.number, crew: input.crew, reason: `${input.by} sent #${pr.number} back to build` });
+      const retaken = await retakeLease({ repo, issueNumber, prNumber: pr.number, crew: input.crew, reason: `${input.by} sent #${pr.number} back to build` , pathPolicy: this.deps.pathPolicy ?? null });
       found = retaken.lease;
       why = retaken.why;
     }
@@ -610,7 +643,7 @@ export class SendBack {
     let found = await leases.getActiveLease(repo.id, wait.issue).catch(() => null);
     let why: string | null = null;
     if (!found) {
-      const retaken = await retakeLease({ repo, issueNumber: wait.issue, prNumber: wait.pr, crew, reason: `${wait.bot} has room for the round it waited for on #${wait.pr}` });
+      const retaken = await retakeLease({ repo, issueNumber: wait.issue, prNumber: wait.pr, crew, reason: `${wait.bot} has room for the round it waited for on #${wait.pr}` , pathPolicy: this.deps.pathPolicy ?? null });
       found = retaken.lease;
       why = retaken.why;
     }
@@ -1109,7 +1142,7 @@ export class SendBack {
     let found = await leases.getActiveLease(repo.id, issueNumber).catch(() => null);
     let why: string | null = null;
     if (!found) {
-      const retaken = await retakeLease({ repo, issueNumber, prNumber: input.prNumber, crew, reason: `${publicNameOf(input.actor)} wrote to the builder on #${input.prNumber}` });
+      const retaken = await retakeLease({ repo, issueNumber, prNumber: input.prNumber, crew, reason: `${publicNameOf(input.actor)} wrote to the builder on #${input.prNumber}` , pathPolicy: this.deps.pathPolicy ?? null });
       found = retaken.lease;
       why = retaken.why;
     }
