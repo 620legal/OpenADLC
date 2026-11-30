@@ -351,6 +351,8 @@ async function main(): Promise<void> {
     dispatchRuns,
     stopTask: stopFreeing,
     client: () => asAutomation(actors, config),
+    // The reader the dispatcher is given, so a retaken lease holds by the same policy.
+    pathPolicy: async (repo) => (await delivery.get(repo)).rules.paths,
   });
   patchWaits = sendBack;
   // A branch the merge line cannot bring up to date goes back to build.

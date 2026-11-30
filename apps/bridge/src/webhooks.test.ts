@@ -153,6 +153,7 @@ vi.mock('@openadlc/db', () => ({
     forget: vi.fn(async () => undefined),
     getIssue: vi.fn(async () => store.issue),
     listIssues: vi.fn(async () => store.boardIssues),
+    workInFlight: vi.fn(async () => []),
     byNextFirst: (a: { createdAt: string }, b: { createdAt: string }) => Date.parse(a.createdAt) - Date.parse(b.createdAt),
   },
   leases: {
@@ -5635,16 +5636,28 @@ describe('a pull request for an issue', () => {
       expect(reviewing).toEqual(['openadlc-cipher-janedoe']);
     });
 
-    it('takes no lease another issue’s lease now overlaps, and still asks the reviewers', async () => {
-      const { leases } = await import('@openadlc/db');
+    it('takes no lease while another issue being built holds its paths, and still asks the reviewers', async () => {
+      const { issues, leases } = await import('@openadlc/db');
       vi.mocked(leases.listActiveLeases).mockResolvedValue([{ id: 'lease-9', issueNumber: 9, botId: 'bot-builder', declaredPaths: ['src/**'] }] as never);
+      vi.mocked(issues.workInFlight).mockResolvedValueOnce([{ number: 9, paths: ['src/**'], building: true }]);
       const { receive, reviewing } = reopened();
 
       await receive(false);
 
       expect(vi.mocked(leases.reacquireForPullRequest)).not.toHaveBeenCalled();
-      expect(vi.mocked(console.log)).toHaveBeenCalledWith(expect.stringContaining('its lease was not taken again: #9 now holds paths #1 declared'));
+      expect(vi.mocked(console.log)).toHaveBeenCalledWith(expect.stringContaining('its lease was not taken again: declared paths overlap work in flight: #9 ('));
       expect(reviewing).toEqual(['openadlc-cipher-janedoe']);
+    });
+
+    it('takes the lease again while another issue only in review holds its paths', async () => {
+      const { issues, leases } = await import('@openadlc/db');
+      vi.mocked(leases.listActiveLeases).mockResolvedValue([{ id: 'lease-9', issueNumber: 9, botId: 'bot-builder', declaredPaths: ['src/**'] }] as never);
+      vi.mocked(issues.workInFlight).mockResolvedValueOnce([{ number: 9, paths: ['src/app.ts'], building: false }]);
+      const { receive } = reopened();
+
+      await receive(false);
+
+      expect(vi.mocked(leases.reacquireForPullRequest)).toHaveBeenCalledWith(expect.objectContaining({ issueNumber: 1, prNumber: 2 }));
     });
 
     it('starts no review for a draft until it is ready', async () => {

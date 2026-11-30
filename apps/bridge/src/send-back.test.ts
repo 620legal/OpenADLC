@@ -21,6 +21,9 @@ const world = {
   /** The last lease linked to a pull request, and the repository's active ones, for a re-take. */
   lastForPr: null as Record<string, unknown> | null,
   activeLeases: [] as Record<string, unknown>[],
+  /** The repository's work in flight, and its stored delivery rules, which a re-take holds against. */
+  inFlight: [] as { number: number; paths: string[]; building: boolean }[],
+  deliveryRules: null as unknown,
   botTasks: [] as Record<string, unknown>[],
   onSubjects: [] as Record<string, unknown>[],
   audits: [] as Record<string, unknown>[],
@@ -52,6 +55,7 @@ vi.mock('@openadlc/db', () => ({
     getIssue: vi.fn(async () => world.issue),
     listIssues: vi.fn(async () => (world.issue ? [world.issue] : [])),
     setIssueStage: vi.fn(async () => undefined),
+    workInFlight: vi.fn(async () => world.inFlight),
   },
   leases: {
     getActiveLease: vi.fn(async () => world.lease),
@@ -66,6 +70,7 @@ vi.mock('@openadlc/db', () => ({
   repos: {
     listRepos: vi.fn(async () => [REPO]),
     getRepoByName: vi.fn(async () => REPO),
+    getDelivery: vi.fn(async () => ({ deliveryRules: world.deliveryRules, testingUrl: null })),
   },
   stageMoves: {
     listForIssue: vi.fn(async () => world.moves),
@@ -89,11 +94,11 @@ vi.mock('@openadlc/db', () => ({
 
 import { leases, threads } from '@openadlc/db';
 import { designMemoryProposals, parseMarkers } from '@openadlc/shared';
-import { SendBack, recordComment } from './send-back.js';
+import { SendBack, recordComment, type SendBackDeps } from './send-back.js';
 import { PATCH_ROUND_WAITING } from './patch-waits.js';
 import { BotBusyError, HostFullError } from './task-service.js';
 
-function sendBack(review: Record<string, unknown> = {}) {
+function sendBack(review: Record<string, unknown> = {}, pathPolicy?: SendBackDeps['pathPolicy']) {
   const automation = {
     moveStage: vi.fn(async () => ({ moved: true })),
     comment: vi.fn(async () => 'https://github.test/janedoe/openadlc-testbed/issues/7#issuecomment-1'),
@@ -121,6 +126,7 @@ function sendBack(review: Record<string, unknown> = {}) {
     stopTask,
     dispatchRuns,
     client: async () => client as never,
+    ...(pathPolicy ? { pathPolicy } : {}),
   });
   return { service, automation, mergeLine, taskService, stages, stopTask, dispatchRuns, client };
 }
@@ -139,6 +145,8 @@ beforeEach(() => {
   world.lease = { id: 'lease-7', botId: 'bot-builder', declaredPaths: ['src/app.ts'] };
   world.lastForPr = null;
   world.activeLeases = [];
+  world.inFlight = [];
+  world.deliveryRules = null;
   world.botTasks = [];
   world.onSubjects = [];
   world.audits = [];
@@ -497,6 +505,7 @@ describe('a review sending the work back to build', () => {
       const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       world.lastForPr = released;
       world.activeLeases = [{ id: 'lease-9', issueNumber: 9, declaredPaths: ['src/**'], botId: 'bot-builder' }];
+      world.inFlight = [{ number: 9, paths: ['src/app.ts'], building: true }];
       const { service, automation, taskService } = sendBack();
 
       await service.reviewRound({ repo: REPO, repoFullName: REPO.fullName, pr: ci, crew, client: null, by: 'openadlc', reason: 'CI failed' });
@@ -506,13 +515,106 @@ describe('a review sending the work back to build', () => {
       expect(taskService.open).not.toHaveBeenCalled();
       expect(automation.comment).not.toHaveBeenCalled();
       expect(warned.mock.calls.map(([line]) => String(line))).toContainEqual(
-        expect.stringMatching(/^\[bridge\] janedoe\/openadlc-testbed#31: not sent back to build: #9 now holds paths #7 declared/),
+        expect.stringMatching(/^\[bridge\] janedoe\/openadlc-testbed#31: not sent back to build: declared paths overlap work in flight: #9 \(src\/app\.ts\), being built/),
       );
       // Once for the head, as a redelivery would say it again.
       expect(world.events.filter((event) => event.type === 'review.stalled')).toEqual([
-        expect.objectContaining({ payload: expect.objectContaining({ repo: REPO.name, pr: 31, issue: 7, rounds: 0, reason: '#9 now holds paths #7 declared' }) }),
+        expect.objectContaining({ payload: expect.objectContaining({ repo: REPO.name, pr: 31, issue: 7, rounds: 0, reason: 'declared paths overlap work in flight: #9 (src/app.ts), being built' }) }),
       ]);
       warned.mockRestore();
+    });
+
+    // The dispatcher leased #9 because #7 was only in review; refusing on any
+    // overlap then stranded #7's round until #9 merged or closed.
+    describe('by the path rule the dispatcher leases by', () => {
+      const round = async (service: SendBack) =>
+        service.reviewRound({ repo: REPO, repoFullName: REPO.fullName, pr: ci, crew, client: null, by: 'openadlc', reason: 'CI failed' });
+      const stalled = () => world.events.filter((event) => event.type === 'review.stalled').map((event) => (event.payload as { reason: string }).reason);
+
+      beforeEach(() => {
+        world.lastForPr = released;
+        world.activeLeases = [{ id: 'lease-9', issueNumber: 9, declaredPaths: ['src/app.ts'], botId: 'bot-builder', state: 'active' }];
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      });
+
+      it('takes the lease back over an ordinary path whose holder is only in review', async () => {
+        world.inFlight = [{ number: 9, paths: ['src/app.ts'], building: false }];
+        const { service, taskService } = sendBack();
+
+        await round(service);
+
+        expect(leases.reacquireForPullRequest).toHaveBeenCalledWith(expect.objectContaining({ issueNumber: 7, prNumber: 31 }));
+        expect(taskService.open).toHaveBeenCalledWith(expect.objectContaining({ kind: 'patch', leaseId: 'lease-again' }));
+        expect(stalled()).toEqual([]);
+      });
+
+      it('refuses over an ordinary path whose holder is being built, and says so', async () => {
+        world.inFlight = [{ number: 9, paths: ['src/app.ts'], building: true }];
+        const { service, taskService } = sendBack();
+
+        await round(service);
+
+        expect(leases.reacquireForPullRequest).not.toHaveBeenCalled();
+        expect(taskService.open).not.toHaveBeenCalled();
+        expect(stalled()).toEqual([expect.stringMatching(/#9 \(src\/app\.ts\), being built$/)]);
+      });
+
+      it('refuses over an exclusive path whose holder is only in review, and says it is exclusive', async () => {
+        world.inFlight = [{ number: 9, paths: ['src/app.ts'], building: false }];
+        world.deliveryRules = { version: 1, paths: { shared: [], exclusive: ['src/app.ts'] } };
+        const { service, taskService } = sendBack();
+
+        await round(service);
+
+        expect(leases.reacquireForPullRequest).not.toHaveBeenCalled();
+        expect(taskService.open).not.toHaveBeenCalled();
+        expect(stalled()).toEqual([expect.stringContaining('#9 (src/app.ts), an exclusive path in review')]);
+      });
+
+      it('never refuses over a shared path, even while its holder is being built', async () => {
+        world.inFlight = [{ number: 9, paths: ['src/app.ts'], building: true }];
+        world.deliveryRules = { version: 1, paths: { shared: ['src/**'], exclusive: [] } };
+        const { service, taskService } = sendBack();
+
+        await round(service);
+
+        expect(leases.reacquireForPullRequest).toHaveBeenCalled();
+        expect(taskService.open).toHaveBeenCalledWith(expect.objectContaining({ kind: 'patch' }));
+      });
+
+      it('holds by the given path policy over the stored rules', async () => {
+        world.inFlight = [{ number: 9, paths: ['src/app.ts'], building: false }];
+        const pathPolicy = vi.fn(async () => ({ shared: [], exclusive: ['src/**'] }));
+        const { service, taskService } = sendBack({}, pathPolicy);
+
+        await round(service);
+
+        expect(pathPolicy).toHaveBeenCalledWith(expect.objectContaining({ fullName: REPO.fullName }));
+        expect(leases.reacquireForPullRequest).not.toHaveBeenCalled();
+        expect(taskService.open).not.toHaveBeenCalled();
+        expect(stalled()).toEqual([expect.stringContaining('an exclusive path in review')]);
+      });
+
+      it('holds by the default policy when the given one cannot be read', async () => {
+        world.inFlight = [{ number: 9, paths: ['src/app.ts'], building: false }];
+        world.deliveryRules = { version: 1, paths: { shared: [], exclusive: ['src/app.ts'] } };
+        const { service } = sendBack({}, async () => {
+          throw new Error('GitHub did not answer');
+        });
+
+        await round(service);
+
+        expect(leases.reacquireForPullRequest).toHaveBeenCalled();
+      });
+
+      it('does not hold on its own issue in flight', async () => {
+        world.inFlight = [{ number: 7, paths: ['src/app.ts'], building: true }];
+        const { service } = sendBack();
+
+        await round(service);
+
+        expect(leases.reacquireForPullRequest).toHaveBeenCalled();
+      });
     });
 
     it('takes nothing for an issue no longer on the board, and says so', async () => {

@@ -1413,10 +1413,17 @@ reviews; reopening it takes the lease again for the same builder and paths
 as when it first became ready (a draft waits until it is ready). A send-back
 that finds nothing holding the issue — the pull request was reopened, or the
 reconciler let the lease go — takes the lease the same way first. It takes
-none for an issue no longer on the board or outside Review and Build, a
-builder no longer in the crew, or paths another lease holds now; then the
-bridge logs why and records `review.stalled` with that reason, and the board
-shows the stopped review with it. A
+none for an issue no longer on the board or outside Review and Build, or a
+builder no longer in the crew. Nor does it take one while other work holds
+its paths by the rule the dispatcher leases by (`blockingOverlaps`, over
+`issues.workInFlight` and the repository's path policy): another in-flight
+issue holding an exclusive path of its, or an ordinary path while that issue
+is being built. A shared path, or an ordinary path held by an issue only in
+review, does not stop it, and the reason names the path and why it blocks, as
+the board's wait does
+([ADR 0102](adr/0102-a-lease-is-taken-back-by-the-dispatchers-path-rule.md)).
+When it takes none, the bridge logs why and records `review.stalled` with that
+reason, and the board shows the stopped review with it. A
 person moves a card anywhere from the console (back with a reason) or by its
 label on GitHub; the work of a later stage still running is stopped. A
 person's move from Review back to Build takes an open pull request out of the
