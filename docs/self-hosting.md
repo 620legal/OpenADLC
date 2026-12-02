@@ -251,8 +251,10 @@ What comes back by itself when the computer restarts:
 
   `<id>` is the install's `OPENADLC_INSTALL_ID`, or `default`. The item carries
   that install's `OPENADLC_HOME`, `OPENADLC_INSTALL_ID`, `OPENADLC_BOT_PREFIX`
-  and `OPENADLC_BOT_IMAGE`, and the `PATH` of the shell that ran `up`. It
-  carries nothing else: no database URL and no key. What it says goes to
+  and `OPENADLC_BOT_IMAGE`, the `PATH` of the shell that ran `up`, and, when
+  that shell set them, the account names `OPENADLC_RELEASE_ACCOUNT` and
+  `OPENADLC_HOST_CHECK_ACCOUNT`. It carries nothing else: no database URL and
+  no key. What it says goes to
   `run/login-item.log` under the install's home.
 
 `up --at-login` does nothing when the services are already running. Otherwise,
@@ -2148,7 +2150,9 @@ check on in the repository's settings.
 
 The default name is `openadlc-hostcheck`. To use another name, set
 `OPENADLC_HOST_CHECK_ACCOUNT` in the environment of the shell that runs
-`openadlc up`.
+`openadlc up`. `up` writes the name into the [login item](#after-a-restart),
+so the host check keeps running as it after a restart. A login item written by
+an earlier version gets it the next time `openadlc up` runs.
 
 On **macOS**:
 
@@ -2441,7 +2445,10 @@ account, never write `(ALL)` and never add `SETENV`.
 ### Name it
 
 Set `OPENADLC_RELEASE_ACCOUNT=openadlc-release` in the environment of the
-shell that runs `openadlc up`, and restart it. Then run:
+shell that runs `openadlc up`, and restart it. `up` writes the name into the
+[login item](#after-a-restart), so hostd still names the account after a
+restart. A login item written by an earlier version gets it the next time
+`openadlc up` runs. Then run:
 
 ```bash
 openadlc doctor

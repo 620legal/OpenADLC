@@ -19,6 +19,8 @@ const SECOND = {
   OPENADLC_BOT_IMAGE: 'img:x',
   PATH: '/opt/homebrew/bin:/usr/bin:/bin',
 };
+/** Account names hostd builds releases and runs host checks as: not secrets. */
+const ACCOUNTS = { OPENADLC_RELEASE_ACCOUNT: 'openadlc-release', OPENADLC_HOST_CHECK_ACCOUNT: 'ci-check' };
 
 const spec = (platform: 'darwin' | 'linux', env: NodeJS.ProcessEnv) =>
   loginItemSpec({ platform, env, userHome: USER_HOME, node: '/opt/homebrew/bin/node', cli: '/src/OpenADLC/apps/cli/dist/main.js' });
@@ -121,8 +123,39 @@ describe('what the login item never carries', () => {
       );
       const contents = loginItemContents(item);
       for (const word of ['DATABASE_URL', 'secret', 'ANTHROPIC_API_KEY', 'sk-ant-x', 'OPENAI_API_KEY']) expect(contents).not.toContain(word);
+
+      const withAccounts = spec(platform, { ...env, ...ACCOUNTS });
+      expect(Object.keys(withAccounts.environment).sort()).toEqual([...Object.keys(item.environment), ...Object.keys(ACCOUNTS)].sort());
+      const accountContents = loginItemContents(withAccounts);
+      for (const word of ['DATABASE_URL', 'secret', 'ANTHROPIC_API_KEY', 'sk-ant-x', 'OPENAI_API_KEY']) expect(accountContents).not.toContain(word);
     }
   });
+});
+
+describe('the accounts hostd runs builds and checks as', () => {
+  for (const platform of ['darwin', 'linux'] as const) {
+    it(`carries both account names when they are set, so a restart keeps them (${platform})`, () => {
+      const item = spec(platform, { ...SECOND, ...ACCOUNTS });
+      expect(item.environment).toMatchObject(ACCOUNTS);
+      const contents = loginItemContents(item);
+      if (platform === 'darwin') {
+        expect(contents).toContain('<key>OPENADLC_RELEASE_ACCOUNT</key>\n    <string>openadlc-release</string>');
+        expect(contents).toContain('<key>OPENADLC_HOST_CHECK_ACCOUNT</key>\n    <string>ci-check</string>');
+      } else {
+        expect(contents).toContain('Environment="OPENADLC_RELEASE_ACCOUNT=openadlc-release"');
+        expect(contents).toContain('Environment="OPENADLC_HOST_CHECK_ACCOUNT=ci-check"');
+      }
+    });
+
+    it(`writes nothing for an account that is unset or empty (${platform})`, () => {
+      const item = spec(platform, { ...SECOND, OPENADLC_HOST_CHECK_ACCOUNT: '' });
+      expect(item.environment).not.toHaveProperty('OPENADLC_RELEASE_ACCOUNT');
+      expect(item.environment).not.toHaveProperty('OPENADLC_HOST_CHECK_ACCOUNT');
+      const contents = loginItemContents(item);
+      expect(contents).not.toContain('OPENADLC_RELEASE_ACCOUNT');
+      expect(contents).not.toContain('OPENADLC_HOST_CHECK_ACCOUNT');
+    });
+  }
 });
 
 /** A machine whose files and commands say what a test needs. */

@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-11-14
+- **Amended:** 2026-12 (#425): the item also carries the release and host check account names.
 
 ## Context
 
@@ -41,6 +42,10 @@ The item carries an allowlisted environment, and never a credential:
 
 - `OPENADLC_HOME`, always, written as an absolute path;
 - the other three install variables, when they are set;
+- `OPENADLC_RELEASE_ACCOUNT` and `OPENADLC_HOST_CHECK_ACCOUNT`, when they are
+  set. They are OS account names, not credentials. Without them, a restart
+  left hostd naming no release account, and host checks ran as the default
+  account;
 - `PATH`;
 - `OPENADLC_NO_SIGN_IN_LINK=1`.
 

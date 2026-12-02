@@ -24,11 +24,23 @@ export type LoginItemPlatform = 'darwin' | 'linux';
  * machine is told apart by the first four: started without them, `up` would
  * start the default install's names (`openadlc-db`, `task-*`). `PATH` because
  * launchd starts an agent with `/usr/bin:/bin:/usr/sbin:/sbin`, where neither
- * `docker` nor a Homebrew node is. Never a credential or `DATABASE_URL`: the
- * file sits in `~/Library/LaunchAgents` or `~/.config`, where a copy of the
- * whole shell would leave an exported model key.
+ * `docker` nor a Homebrew node is. `OPENADLC_RELEASE_ACCOUNT` and
+ * `OPENADLC_HOST_CHECK_ACCOUNT` are the OS accounts hostd builds releases and
+ * runs host checks as, read when it starts: left out, a restart had hostd name
+ * no release account, so Cut release refused, and run host checks as the
+ * default `openadlc-hostcheck`. They are account names, not secrets, which is
+ * why they may be here. Never a credential or `DATABASE_URL`: the file sits in
+ * `~/Library/LaunchAgents` or `~/.config`, where a copy of the whole shell
+ * would leave an exported model key.
  */
-export const LOGIN_ITEM_VARIABLES = ['OPENADLC_HOME', 'OPENADLC_INSTALL_ID', 'OPENADLC_BOT_PREFIX', 'OPENADLC_BOT_IMAGE'] as const;
+export const LOGIN_ITEM_VARIABLES = [
+  'OPENADLC_HOME',
+  'OPENADLC_INSTALL_ID',
+  'OPENADLC_BOT_PREFIX',
+  'OPENADLC_BOT_IMAGE',
+  'OPENADLC_RELEASE_ACCOUNT',
+  'OPENADLC_HOST_CHECK_ACCOUNT',
+] as const;
 
 /** The id the item is named after: `OPENADLC_INSTALL_ID`, or `default`, in characters a label and a unit name take. */
 export function loginItemId(env: NodeJS.ProcessEnv): string {
