@@ -73,8 +73,11 @@ taken for a move. The same id under another `full_name` is a move:
   GitHub's redirect), and the row says so with
   `git -C <checkout> remote set-url origin https://github.com/<to>.git`;
 - a cloud install refuses, in words that name the move, since the module's
-  `release_repository` and hostd's mirror path name the repository: set it and
-  run `openadlc cloud apply`.
+  `release_repository` and hostd's mirror path name the repository: set it,
+  and `release_repository_id` to the same id (the project's pin and the
+  bridge's record are held to the old name, so the name alone would make the
+  next update a first use), run `openadlc cloud apply`, which resets the host,
+  and move onto the first release cut after the move by hand.
 
 With no expected id, a name GitHub answers under another is refused as before:
 nothing tells a move from a namesake without one.

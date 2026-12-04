@@ -774,7 +774,12 @@ export class SelfUpdate {
       if (name && expected && id) {
         const move = { from: configured, to: name, id };
         if (!this.cloud) return { configured, repo: name, pin: expected, move };
-        throw new Error(`${configured} has moved to ${name} (the same repository, id ${id}): set release_repository to ${name} and run openadlc cloud apply, then update`);
+        // The id goes with the name: the project's pin and the bridge's record
+        // are both held to the configured name, so a move that set only the
+        // name would leave the next update a first use under it.
+        throw new Error(
+          `${configured} has moved to ${name} (the same repository, id ${id}): set release_repository to ${name} and release_repository_id to ${id}, pause work and run openadlc cloud apply (it resets the host), then openadlc cloud update --release <the first release cut after the move>`,
+        );
       }
       // No id to tell a move from another repository that took the name.
       throw new Error(

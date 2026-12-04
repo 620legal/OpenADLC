@@ -1088,7 +1088,7 @@ describe('the repository’s id', () => {
     world.github = { name: 'acme/OpenADLC', id: Number(PROJECT_REPOSITORY_ID) };
     const view = await world.updater().view();
     expect(view.inUse).toBeNull();
-    expect(view.reason).toMatch(/620legal\/OpenADLC has moved to acme\/OpenADLC \(the same repository, id 1408842359\): set release_repository to acme\/OpenADLC and run openadlc cloud apply/);
+    expect(view.reason).toMatch(/620legal\/OpenADLC has moved to acme\/OpenADLC \(the same repository, id 1408842359\): set release_repository to acme\/OpenADLC and release_repository_id to 1408842359, pause work and run openadlc cloud apply \(it resets the host\), then openadlc cloud update --release /);
     expect(view.repositoryMove).toBeNull();
   });
 });

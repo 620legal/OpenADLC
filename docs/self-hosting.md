@@ -4165,8 +4165,10 @@ with new work held, the audit entries, the card in Needs you), except here:
   repository that has moved (GitHub answers `release_repository` under
   another name, with the same id) is not followed here, since the module and
   the host's mirror path name it: the row says it moved, and to set
-  `release_repository` to the new name and run `openadlc cloud apply`
-  ([runbook](runbooks/cloud-update-stopped.md)).
+  `release_repository` to the new name and `release_repository_id` to the
+  id, pause work, run `openadlc cloud apply`, which resets the host, and then
+  `openadlc cloud update --release <tag>` onto the first release cut after
+  the move ([runbook](runbooks/cloud-update-stopped.md)).
 - **The bots' image is not a release's.** It holds Claude Code, which a release
   may not redistribute, so the host builds its own and the weekly
   [engine update](#engine-updates) keeps it current, as on any install; the row
