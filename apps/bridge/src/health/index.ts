@@ -4,7 +4,7 @@ import { readAccounts } from '../github-identities.js';
 import { signInKind } from '../sign-in.js';
 import { revokeGate, settledSigningKey } from '../signing-keys.js';
 import { createHash } from 'node:crypto';
-import { attributions, audit, bots, credentials, deployRuns, externalSigningKeys, health, identities, issues, lastAudit, lastGithubDelivery, leases, listEventsOfType, modelAccounts, pushDevices, repos, settings, tasks } from '@openadlc/db';
+import { attributions, audit, bots, credentials, deployRuns, externalSigningKeys, health, identities, issues, lastAudit, lastGithubDelivery, leases, listEventsOfType, modelAccounts, pushDevices, repos, settings, tasks, type AuditEntry } from '@openadlc/db';
 import { installationSettingsUrl, parseEgressHosts } from '@openadlc/shared';
 import {
   GcpSecretStore,
@@ -117,6 +117,30 @@ function cachedPublicKeyOf(privateKey: string): string {
   const derived = publicKeyOf(privateKey);
   publicHalves.set(digest, derived);
   return derived;
+}
+
+/** How many moves back the last apply is looked for: a repository moved more often than that is applied again. */
+const MOVE_HOPS = 5;
+
+/**
+ * The last `repo.rules_applied` of a repository, under its name now or, when
+ * there is none, under the names it had before GitHub moved it, read back
+ * through its `repo.moved` rows (docs/adr/0104). Without them, a move forgot
+ * which rules the last apply had skipped on the plan, and the rules check
+ * warned of drift that was not there.
+ */
+export async function lastRulesApply(
+  repository: string,
+  read: (action: string, target: string) => Promise<AuditEntry | null>,
+): Promise<AuditEntry | null> {
+  let name = repository;
+  for (let hop = 0; ; hop += 1) {
+    const applied = await read('repo.rules_applied', name);
+    if (applied || hop === MOVE_HOPS) return applied;
+    const from = (await read('repo.moved', name))?.payload?.from;
+    if (typeof from !== 'string' || !from || from === name) return null;
+    name = from;
+  }
 }
 
 /**
@@ -368,7 +392,7 @@ export function defaultChecks(wiring: HealthWiring): HealthCheck[] {
       // The last apply itself, not the last among the newest few hundred
       // entries of any kind, which a busy install had long pushed past.
       refused: async (repository) => {
-        const applied = await lastAudit('repo.rules_applied', repository);
+        const applied = await lastRulesApply(repository, lastAudit);
         const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
         return skippedByLastApply(list(applied?.payload?.outcomes), list(applied?.payload?.planRefused));
       },

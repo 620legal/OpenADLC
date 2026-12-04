@@ -6,10 +6,13 @@ vi.mock('../client.js', () => ({
   withTransaction: vi.fn(),
 }));
 
-import { query, queryOne } from '../client.js';
+import { query, queryOne, withTransaction } from '../client.js';
 import {
   DEFAULT_MANIFEST_ASSET,
   RepoNameTaken,
+  getRepoByGithubId,
+  moveRepo,
+  setGithubId,
   releasing,
   addRepo,
   getProductionChoice,
@@ -42,6 +45,7 @@ function row(extra: Record<string, unknown> = {}) {
     default_branch: 'main',
     color: 'blue',
     removed_at: null,
+    github_id: null as string | null,
     ...extra,
   };
 }
@@ -73,6 +77,7 @@ function sent(): { sql: string; params: unknown[] }[] {
 beforeEach(() => {
   vi.mocked(query).mockReset();
   vi.mocked(queryOne).mockReset();
+  vi.mocked(withTransaction).mockReset();
 });
 
 describe('reading repositories', () => {
@@ -126,7 +131,7 @@ describe('adding a repository', () => {
     expect(outcome).toBe('added');
     expect(repo.color).toBe('pink');
     const insert = sent().find((one) => one.sql.startsWith('insert into repos'))!;
-    expect(insert.params).toEqual(['api', 'acme/api', 'id-builder', 1, JSON.stringify({ merged: 'untouched' }), [], [], 'main', 'pink']);
+    expect(insert.params).toEqual(['api', 'acme/api', 'id-builder', 1, JSON.stringify({ merged: 'untouched' }), [], [], 'main', 'pink', null]);
     // Only the colours of repositories OpenADLC works in count: a removed one gave its colour back.
     expect(sent().find((one) => one.sql.startsWith('select color'))!.sql).toContain('where removed_at is null');
   });
@@ -527,5 +532,238 @@ describe('a repository’s release recipe', () => {
     const sql = String(vi.mocked(queryOne).mock.calls.at(-1)?.[0]);
     expect(sql).toContain('release_command is not null');
     expect(sql).toContain('removed_at is null');
+  });
+});
+
+/**
+ * A transaction's client: answers the row lock, the name check and the
+ * update as `rows` say, records every statement, and fails the one `failOn`
+ * matches, as Postgres would mid-transaction.
+ */
+function transaction(rows: { locked: ReturnType<typeof row> | null; taken?: ReturnType<typeof row> | null }, failOn?: RegExp) {
+  const statements: { sql: string; params: unknown[] }[] = [];
+  const outcome: { committed: boolean; rolledBack: boolean } = { committed: false, rolledBack: false };
+  const client = {
+    query: vi.fn(async (text: string, params: unknown[] = []) => {
+      const sql = text.replace(/\s+/g, ' ').trim();
+      statements.push({ sql, params });
+      if (failOn?.test(sql)) throw Object.assign(new Error('duplicate key value violates unique constraint "threads_bot_id_subject_ref_key"'), { code: '23505' });
+      if (sql.includes('for update')) return { rows: rows.locked ? [rows.locked] : [] };
+      if (sql.includes('where id <> $1')) return { rows: rows.taken ? [rows.taken] : [] };
+      if (sql.startsWith('update repos set full_name')) {
+        const [, fullName, name, githubId] = params as string[];
+        return { rows: [{ ...rows.locked, full_name: fullName, name, github_id: rows.locked?.github_id ?? githubId }] };
+      }
+      return { rows: [] };
+    }),
+  };
+  vi.mocked(withTransaction).mockReset();
+  vi.mocked(withTransaction).mockImplementation(async (fn) => {
+    try {
+      const result = await fn(client as never);
+      outcome.committed = true;
+      return result;
+    } catch (error) {
+      outcome.rolledBack = true;
+      throw error;
+    }
+  });
+  return { statements, outcome };
+}
+
+describe('following a repository GitHub moved', () => {
+  const API = { locked: row({ id: 'repo-7', name: 'api', full_name: 'acme/api', github_id: '42', color: 'pink', concurrency: 3 }) };
+
+  it('reads a repository by GitHub’s id, and only one OpenADLC works in unless asked', async () => {
+    vi.mocked(queryOne).mockResolvedValue(row({ github_id: '42' }));
+    expect((await getRepoByGithubId('42'))?.githubId).toBe('42');
+    expect(sent()[0]).toMatchObject({ params: ['42'] });
+    expect(sent()[0]!.sql).toContain('where github_id = $1 and removed_at is null');
+    await getRepoByGithubId('42', { includeRemoved: true });
+    expect(sent()[1]!.sql).not.toContain('removed_at is null');
+  });
+
+  it('reads a row with no id as before, its id null', async () => {
+    vi.mocked(query).mockResolvedValue([row()]);
+    expect((await listRepos())[0]?.githubId).toBeNull();
+  });
+
+  it('moves a transferred repository in place: its full name, its plan limits and its id stay with the row', async () => {
+    const { statements, outcome } = transaction(API);
+
+    const result = await moveRepo({ repoId: 'repo-7', fullName: 'janedoe/api', githubId: '42', source: 'reconcile' });
+
+    expect(outcome.committed).toBe(true);
+    expect(result).toMatchObject({ outcome: 'moved', from: 'acme/api', repo: { id: 'repo-7', fullName: 'janedoe/api', name: 'api', githubId: '42', color: 'pink', concurrency: 3 } });
+    const update = statements.find((one) => one.sql.startsWith('update repos set full_name'))!;
+    expect(update.params).toEqual(['repo-7', 'janedoe/api', 'api', '42']);
+    expect(statements.find((one) => one.sql.startsWith('update repo_plan_limits'))).toMatchObject({ params: ['acme/api', 'janedoe/api'] });
+    expect(statements.find((one) => one.sql.startsWith('update repos set release_repo'))).toMatchObject({ params: ['acme/api', 'janedoe/api'] });
+    // A transfer keeps the short name, so no ref is rewritten.
+    expect(statements.some((one) => one.sql.includes('subject_ref ='))).toBe(false);
+  });
+
+  it('records the move in the same transaction, with both names, for the board and the log', async () => {
+    const { statements } = transaction(API);
+    await moveRepo({ repoId: 'repo-7', fullName: 'janedoe/api', githubId: '42', source: 'webhook' });
+    const audit = statements.find((one) => one.sql.startsWith('insert into audit'))!;
+    expect(audit.params.slice(0, 3)).toEqual(['openadlc', 'repo.moved', 'janedoe/api']);
+    expect(JSON.parse(String(audit.params[3]))).toEqual({
+      repoId: 'repo-7',
+      githubId: '42',
+      from: 'acme/api',
+      to: 'janedoe/api',
+      fromName: 'api',
+      toName: 'api',
+      source: 'webhook',
+    });
+    // Nothing outside the transaction: the audit helper writes on the pool.
+    expect(vi.mocked(query)).not.toHaveBeenCalled();
+  });
+
+  it('rewrites the name# and name@ refs of this repository’s tasks, threads, attachments and inbox on a rename', async () => {
+    const { statements } = transaction(API);
+
+    const result = await moveRepo({ repoId: 'repo-7', fullName: 'acme/api2', githubId: '42', source: 'webhook' });
+
+    expect(result?.repo).toMatchObject({ name: 'api2', fullName: 'acme/api2' });
+    const rewrites = statements.filter((one) => one.sql.includes('set subject_ref ='));
+    expect(rewrites.map((one) => /^update (\w+)/.exec(one.sql)?.[1])).toEqual(['tasks', 'threads', 'attachments', 'task_inbox']);
+    for (const rewrite of rewrites) {
+      expect(rewrite.params).toEqual(['api', 'api2', 'repo-7']);
+      // `api#7` and `api@abc1234` match; `api-docs#3` does not, and no `like`
+      // reads a `_` in a name as any character.
+      expect(rewrite.sql).toContain("left(subject_ref, length($1::text) + 1) in ($1::text || '#', $1::text || '@')");
+      expect(rewrite.sql).not.toMatch(/\blike\b/);
+      expect(rewrite.sql).toContain('$2::text || substr(subject_ref, length($1::text) + 1)');
+    }
+    expect(rewrites.slice(0, 3).every((one) => one.sql.includes('where repo_id = $3'))).toBe(true);
+    expect(rewrites[3]!.sql).toContain('task_id in (select id from tasks where repo_id = $3)');
+  });
+
+  it('counts a change of case alone as a move', async () => {
+    const { statements } = transaction(API);
+    const result = await moveRepo({ repoId: 'repo-7', fullName: 'acme/API', source: 'reconcile' });
+    expect(result?.outcome).toBe('moved');
+    expect(statements.filter((one) => one.sql.includes('set subject_ref =')).length).toBe(4);
+    // The plan limits row is the same one, only respelled: nothing under the new name is cleared first.
+    expect(statements.some((one) => one.sql.startsWith('delete from repo_plan_limits'))).toBe(false);
+  });
+
+  it('changes nothing for a name already the row’s', async () => {
+    const { statements } = transaction(API);
+    const result = await moveRepo({ repoId: 'repo-7', fullName: 'acme/api', source: 'reconcile' });
+    expect(result?.outcome).toBe('unchanged');
+    expect(statements.some((one) => /^(update|insert|delete)/.test(one.sql))).toBe(false);
+  });
+
+  it('refuses a name another row holds, by full name or by short name, and changes nothing', async () => {
+    const { statements, outcome } = transaction({ ...API, taken: row({ id: 'repo-9', name: 'api2', full_name: 'someone/api2' }) });
+
+    const refusal = await moveRepo({ repoId: 'repo-7', fullName: 'acme/api2', source: 'webhook' }).catch((error: unknown) => error);
+
+    expect(refusal).toBeInstanceOf(RepoNameTaken);
+    expect((refusal as Error).message).toContain('someone/api2');
+    expect((refusal as Error).message).toContain('acme/api2');
+    expect(outcome.rolledBack).toBe(true);
+    expect(statements.some((one) => /^(update|insert|delete)/.test(one.sql))).toBe(false);
+    const check = statements.find((one) => one.sql.includes('where id <> $1'))!;
+    expect(check.sql).toContain('lower(full_name) = lower($2) or lower(name) = lower($3)');
+    // Removed rows are names too.
+    expect(check.sql.slice(check.sql.indexOf(' where '))).not.toContain('removed_at');
+  });
+
+  it('rolls everything back when a later statement fails: the row and its plan limits stay as they were', async () => {
+    const { outcome } = transaction(API, /^update threads/);
+    const failure = await moveRepo({ repoId: 'repo-7', fullName: 'acme/api2', source: 'webhook' }).catch((error: unknown) => error);
+    expect((failure as Error).message).toContain('threads');
+    expect(outcome).toEqual({ committed: false, rolledBack: true });
+  });
+
+  it('is null for a row there is none of', async () => {
+    transaction({ locked: null });
+    await expect(moveRepo({ repoId: 'gone', fullName: 'janedoe/api', source: 'reconcile' })).resolves.toBeNull();
+  });
+});
+
+describe('storing GitHub’s id of a repository', () => {
+  it('stores it only on a row that has none', async () => {
+    vi.mocked(queryOne).mockResolvedValueOnce({ github_id: '42' });
+    await expect(setGithubId('repo-7', '42')).resolves.toBe('set');
+    expect(sent()[0]!.sql).toContain('where id = $1 and github_id is null');
+  });
+
+  it('says whether the row already held it or another', async () => {
+    vi.mocked(queryOne).mockResolvedValueOnce(null).mockResolvedValueOnce({ github_id: '42' });
+    await expect(setGithubId('repo-7', '42')).resolves.toBe('already');
+    vi.mocked(queryOne).mockResolvedValueOnce(null).mockResolvedValueOnce({ github_id: '7' });
+    await expect(setGithubId('repo-7', '42')).resolves.toBe('other');
+  });
+
+  it('reports the row that already holds the id, rather than throwing', async () => {
+    vi.mocked(queryOne)
+      .mockRejectedValueOnce(Object.assign(new Error('duplicate key value violates unique constraint "repos_github_id"'), { code: '23505' }))
+      .mockResolvedValueOnce(row({ id: 'repo-2', name: 'api', full_name: 'janedoe/api', github_id: '42' }));
+    const outcome = await setGithubId('repo-7', '42');
+    expect(outcome).toMatchObject({ conflict: { id: 'repo-2', fullName: 'janedoe/api' } });
+  });
+});
+
+describe('adding a repository GitHub moved', () => {
+  it('moves and restores the removed row that holds its id, instead of refusing it as a namesake', async () => {
+    const holder = row({ id: 'repo-7', name: 'api', full_name: 'acme/api', github_id: '42', removed_at: new Date('2026-11-01T00:00:00Z') });
+    vi.mocked(queryOne).mockResolvedValueOnce(holder).mockResolvedValueOnce({ ...holder, full_name: 'janedoe/api', removed_at: null });
+    vi.mocked(query).mockResolvedValueOnce([]);
+    const { statements } = transaction({ locked: holder });
+
+    const { repo, outcome } = await addRepo({ ...INPUT, fullName: 'janedoe/api', githubId: '42' });
+
+    expect(outcome).toBe('restored');
+    expect(repo).toMatchObject({ id: 'repo-7', fullName: 'janedoe/api' });
+    expect(vi.mocked(queryOne).mock.calls[0]?.[1]).toEqual(['42']);
+    const audit = statements.find((one) => one.sql.startsWith('insert into audit'))!;
+    expect(JSON.parse(String(audit.params[3]))).toMatchObject({ from: 'acme/api', to: 'janedoe/api', source: 'add' });
+    expect(sent().some((one) => one.sql.startsWith('insert into repos'))).toBe(false);
+  });
+
+  it('finds the active row that holds its id as already here', async () => {
+    const holder = row({ id: 'repo-7', name: 'api', full_name: 'acme/api', github_id: '42' });
+    vi.mocked(queryOne).mockResolvedValueOnce(holder).mockResolvedValueOnce({ ...holder, full_name: 'janedoe/api' });
+    transaction({ locked: holder });
+    const { outcome } = await addRepo({ ...INPUT, fullName: 'janedoe/api', githubId: '42' });
+    expect(outcome).toBe('already');
+  });
+
+  it('still refuses a different repository that takes a stored short name', async () => {
+    vi.mocked(queryOne)
+      .mockResolvedValueOnce(null) // no row holds id 99
+      .mockResolvedValueOnce(null) // nor the full name
+      .mockResolvedValueOnce(row({ name: 'api', full_name: 'janedoe/api', github_id: '42' }));
+    const refusal = await addRepo({ ...INPUT, fullName: 'someone/api', githubId: '99' }).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(RepoNameTaken);
+    expect(vi.mocked(withTransaction)).not.toHaveBeenCalled();
+  });
+
+  it('refuses a stored full name that GitHub says is now another repository', async () => {
+    vi.mocked(queryOne).mockResolvedValueOnce(null).mockResolvedValueOnce(row({ name: 'api', full_name: 'acme/api', github_id: '42' }));
+    const refusal = await addRepo({ ...INPUT, githubId: '99' }).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(RepoNameTaken);
+    expect(sent().some((one) => /^(insert|update)/.test(one.sql))).toBe(false);
+  });
+
+  it('stores the id on a row found by name that had none, and on a new row', async () => {
+    vi.mocked(queryOne)
+      .mockResolvedValueOnce(null) // no row holds id 42
+      .mockResolvedValueOnce(row({ name: 'api', full_name: 'acme/api' }))
+      .mockResolvedValueOnce({ github_id: '42' })
+      .mockResolvedValueOnce(row({ name: 'api', full_name: 'acme/api', github_id: '42' }));
+    await addRepo({ ...INPUT, githubId: '42' });
+    expect(sent().find((one) => one.sql.includes('set github_id = $2'))).toMatchObject({ params: ['repo-1', '42'] });
+
+    vi.mocked(queryOne).mockReset();
+    vi.mocked(queryOne).mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(row({ name: 'api' }));
+    vi.mocked(query).mockResolvedValueOnce([]);
+    await addRepo({ ...INPUT, githubId: '42' });
+    expect(sent().find((one) => one.sql.startsWith('insert into repos'))!.params.at(-1)).toBe('42');
   });
 });

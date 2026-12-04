@@ -32,6 +32,7 @@ import { standingCoverFor } from './plan-changes.js';
 import { liveHandsOff } from './hands-off.js';
 import { humanReviewReader } from './human-review-read.js';
 import { readDefaultBranch, syncDefaultBranches } from './default-branch.js';
+import { appAskerById, followRepoMoves, readRepositoryById, readRepositoryByName, RepoMoves } from './repo-move.js';
 import { Notifier, retireOldChannels } from './notify.js';
 import { identityFromConfig } from './identity.js';
 import { HostdClient } from './hostd-client.js';
@@ -560,6 +561,27 @@ async function main(): Promise<void> {
   // reaches every repository it is installed on, else as the automation account.
   const defaultBranchOf = (fullName: string) =>
     readDefaultBranch(fullName, [() => appGate.client(fullName), () => asAutomation(actors, config)]);
+  // A repository GitHub transferred or renamed, followed by its id (#428,
+  // docs/adr/0104): asked as the app through the stored name's installation,
+  // then through whichever installation holds the id now (a transfer moves
+  // it to the new owner's), then as the automation account.
+  const repoMoves = new RepoMoves({
+    readById: (id) =>
+      readRepositoryById(id, [
+        async () => {
+          const stored = await repos.getRepoByGithubId(id, { includeRemoved: true }).catch(() => null);
+          return stored ? appGate.client(stored.fullName) : null;
+        },
+        appAskerById(APP_API, appCredentials, id),
+        () => asAutomation(actors, config),
+      ]),
+    move: (input) => repos.moveRepo(input),
+    forgetReach: () => appReach.clear(),
+  });
+  webhooks.useRepoMoves(repoMoves);
+  // GitHub's id of a repository by its name, for adding one (`addRepo`).
+  const githubIdOf = async (fullName: string) =>
+    (await readRepositoryByName(fullName, [() => appGate.client(fullName), () => asAutomation(actors, config)]))?.id ?? null;
   // What runs a failed task again once the check that explains it passes: on
   // the health run that saw it pass, and on the merge sweep for what that run
   // could not start (see `retryAfterRecovery`).
@@ -666,9 +688,16 @@ async function main(): Promise<void> {
     const credentials = await appCredentials();
     return credentials ? redeliverFailedSince(APP_API, credentials, since) : null;
   });
-  scheduler.useDefaultBranches(() =>
-    syncDefaultBranches({ repositories: () => repos.listRepos(), read: defaultBranchOf, store: (fullName, branch) => repos.setDefaultBranch(fullName, branch) }),
-  );
+  // Moves first, so the default branch is asked under the name GitHub has now.
+  scheduler.useDefaultBranches(async () => [
+    ...(await followRepoMoves({
+      repositories: () => repos.listRepos(),
+      moves: repoMoves,
+      readByName: (fullName) => readRepositoryByName(fullName, [() => appGate.client(fullName), () => asAutomation(actors, config)]),
+      setGithubId: (repoId, githubId) => repos.setGithubId(repoId, githubId),
+    })),
+    ...(await syncDefaultBranches({ repositories: () => repos.listRepos(), read: defaultBranchOf, store: (fullName, branch) => repos.setDefaultBranch(fullName, branch) })),
+  ]);
   // Issues a person filed that OpenADLC never looked at go to intake, the
   // oldest in each repository first, one at a time (`unlabeled-intake.ts`).
   scheduler.useUnlabeledIntake(
@@ -911,6 +940,7 @@ async function main(): Promise<void> {
     dispatchGate,
     appReach,
     defaultBranchOf,
+    githubIdOf,
     attribution,
     sendBack,
     delivery,

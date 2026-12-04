@@ -35,6 +35,8 @@ function reader(options: {
   enforces?: boolean | null;
   /** A second repository, on an installation of its own. */
   second?: boolean;
+  /** The events the app is subscribed to; every one by default. */
+  events?: readonly string[];
 }): AppReader & { asked: number } {
   const api: AppApi = {
     async request<T>(_method: string, path: string): Promise<T> {
@@ -45,7 +47,7 @@ function reader(options: {
           owner: { login: 'exampleco', type: 'Organization' },
           permissions: options.permissions ?? FULL,
           // Every event the bridge acts on, so these cases are about Checks alone.
-          events: [...WEBHOOK_EVENTS],
+          events: [...(options.events ?? WEBHOOK_EVENTS)],
         } as T;
       }
       if (path.endsWith('/installation')) {
@@ -271,5 +273,30 @@ describe('why GitHub answered 403', () => {
     expect(forbiddenBecause(forbidden('{"message":"Resource not accessible by integration"}'))).toBeNull();
     expect(forbiddenBecause(new GitHubApiError(404, '/repos/exampleco/site', 'API rate limit exceeded'))).toBeNull();
     expect(forbiddenBecause(new Error('fetch failed'))).toBeNull();
+  });
+});
+
+describe('the repository event', () => {
+  const PAGE = 'https://github.com/organizations/exampleco/settings/apps/openadlc-exampleco/permissions';
+
+  it('is a warning, with the page to tick it on, while the app is not subscribed to it', async () => {
+    const results = await appChecks(reader({ events: WEBHOOK_EVENTS.filter((event) => event !== 'repository') })).permissions.run(NOW);
+    const event = row(results, 'event:repository');
+    expect(event).toMatchObject({
+      ok: false,
+      severity: 'warning',
+      title: 'The OpenADLC app is not subscribed to “Repository”',
+      action: { label: 'Open the app’s permissions and events', url: PAGE },
+    });
+    const detail = event && 'detail' in event ? event.detail : '';
+    expect(detail).toContain('tick “Repository” and save');
+    expect(detail).toContain('followed at the next reconcile rather than at once');
+    // A warning does not hold the app's step undone: nothing else is blocking.
+    expect(results.filter((result) => result.ok === false && result.severity === 'blocking')).toEqual([]);
+  });
+
+  it('passes, and clears itself, once the app is subscribed to it', async () => {
+    const results = await appChecks(reader({})).permissions.run(NOW);
+    expect(row(results, 'event:repository')).toMatchObject({ ok: true, fixed: 'The OpenADLC app is subscribed to “Repository” now' });
   });
 });

@@ -116,6 +116,8 @@ let bridge: Server;
 let bridgeUrl: string;
 /** What GitHub says each repository's default branch is; a repository it is not asked about is unanswered. */
 const defaultBranches: Record<string, string> = {};
+/** GitHub's id of each repository by its name; one it is not asked about is unanswered. */
+const githubIds: Record<string, string> = {};
 
 beforeEach(async () => {
   const { registerConsoleApi } = await import('./api.js');
@@ -136,6 +138,7 @@ beforeEach(async () => {
     webhookSetup: {} as never,
     repoSetup: {} as never,
     defaultBranchOf: async (fullName: string) => defaultBranches[fullName] ?? null,
+    githubIdOf: async (fullName: string) => githubIds[fullName] ?? null,
     // GitHub as the app, which a test never reaches: the flow says it could not ask.
     removal: new RepoRemoval({
       stop: async () => ({ state: 'stopped', questionsClosed: 0 }),
@@ -225,6 +228,29 @@ describe('the repository the walkthrough adds', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('is the row GitHub moved, brought back under its new name rather than refused as a namesake (#428)', async () => {
+    githubIds['janedoe/api'] = '42';
+    // `addRepo` finds the removed row that holds id 42, moves it and restores it.
+    vi.mocked(repos.addRepo).mockResolvedValueOnce({
+      repo: { id: 'repo-7', name: 'api', fullName: 'janedoe/api', githubId: '42', color: 'pink', removedAt: null } as never,
+      outcome: 'restored',
+    });
+    try {
+      const response = await send('POST', '/v1/onboarding/repository', { fullName: 'janedoe/api' });
+      expect(response.status).toBe(200);
+      expect(vi.mocked(repos.addRepo)).toHaveBeenCalledWith(expect.objectContaining({ fullName: 'janedoe/api', githubId: '42' }));
+      expect(await response.json()).toMatchObject({ outcome: 'restored', repo: { id: 'repo-7', fullName: 'janedoe/api' } });
+    } finally {
+      delete githubIds['janedoe/api'];
+    }
+  });
+
+  it('is added by name, as before, when GitHub does not say its id', async () => {
+    const response = await send('POST', '/v1/onboarding/repository', { fullName: 'acme/quiet' });
+    expect(response.status).toBe(200);
+    expect(vi.mocked(repos.addRepo)).toHaveBeenCalledWith(expect.objectContaining({ fullName: 'acme/quiet', githubId: null }));
   });
 
   it('is refused when it is not owner/name', async () => {

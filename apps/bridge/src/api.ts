@@ -208,6 +208,8 @@ export interface ApiDeps {
   appReach?: AppReach;
   /** GitHub's default branch for a repository, or null when GitHub could not be asked (`default-branch.ts`); absent where nothing asks GitHub. */
   defaultBranchOf?(fullName: string): Promise<string | null>;
+  /** GitHub's id of a repository by its name, or null when GitHub could not be asked (`repo-move.ts`); absent where nothing asks GitHub. */
+  githubIdOf?(fullName: string): Promise<string | null>;
   /** Signs and checks what the crew posts; absent where nothing is signed. See `attribution.ts`. */
   attribution?: Attribution;
   /** Console requests waiting for the intake bot; one is made where none is given. See `request-queue.ts`. */
@@ -3427,6 +3429,11 @@ export function registerConsoleApi(router: Router, deps: ApiDeps): () => void {
     if (!defaultBranch) {
       console.warn(`[bridge] ${repository.fullName}: GitHub did not say its default branch, so it is unconfirmed; the next reconcile checks it`);
     }
+    // Its GitHub id: a row that holds it is this repository under a name
+    // GitHub has since moved it from, brought back rather than refused as a
+    // namesake (docs/adr/0104). Unanswered, it is added by name as before,
+    // and the reconcile fills the id in.
+    const githubId = (await deps.githubIdOf?.(repository.fullName).catch(() => null)) ?? null;
 
     let added: Awaited<ReturnType<typeof repos.addRepo>>;
     try {
@@ -3440,6 +3447,7 @@ export function registerConsoleApi(router: Router, deps: ApiDeps): () => void {
         specRequiredLabels: [...REPO_DEFAULTS.specRequiredLabels],
         humanReviewPaths: [...REPO_DEFAULTS.humanReviewPaths],
         defaultBranch,
+        githubId,
       });
     } catch (error) {
       if (error instanceof repos.RepoNameTaken) throw new HttpFailure(409, error.message);

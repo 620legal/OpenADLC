@@ -1,5 +1,6 @@
 import { REPO_DEFAULTS, nextRepoColor, normaliseStageModes, type Repo, type RepoColor, type StageKey, type StageMode } from '@openadlc/shared';
-import { query, queryOne } from '../client.js';
+import type { PoolClient } from 'pg';
+import { query, queryOne, withTransaction } from '../client.js';
 import { audit } from './audit.js';
 
 interface RepoRow {
@@ -14,10 +15,11 @@ interface RepoRow {
   default_branch: string;
   color: string;
   removed_at: Date | null;
+  github_id?: string | null;
 }
 
 const COLUMNS = `id, name, full_name, owner_bot_id, concurrency, stage_modes,
-         spec_required_labels, human_review_paths, default_branch, color, removed_at`;
+         spec_required_labels, human_review_paths, default_branch, color, removed_at, github_id`;
 
 const SELECT = `
   select ${COLUMNS}
@@ -30,6 +32,12 @@ export interface RepoRecord extends Repo {
   color: string;
   /** When it was removed from OpenADLC. Null for a repository OpenADLC works in. */
   removedAt: string | null;
+  /**
+   * GitHub's numeric id of the repository, as a decimal string: what a move
+   * on GitHub is followed by (`migrations/0177_repo_github_id.sql`,
+   * docs/adr/0104). Null until GitHub has been asked.
+   */
+  githubId?: string | null;
 }
 
 function toRepo(row: RepoRow): RepoRecord {
@@ -46,6 +54,7 @@ function toRepo(row: RepoRow): RepoRecord {
     defaultBranch: row.default_branch,
     color: row.color,
     removedAt: row.removed_at ? row.removed_at.toISOString() : null,
+    githubId: row.github_id ?? null,
   };
 }
 
@@ -80,6 +89,160 @@ export async function getRepoByName(name: string, options: RepoReadOptions = {})
     [name],
   );
   return row ? toRepo(row) : null;
+}
+
+/**
+ * A repository by GitHub's id of it (`migrations/0177_repo_github_id.sql`):
+ * the one read a move on GitHub cannot fool, since a transfer or a rename
+ * changes the name and keeps the id.
+ */
+export async function getRepoByGithubId(githubId: string, options: RepoReadOptions = {}): Promise<RepoRecord | null> {
+  const row = await queryOne<RepoRow>(`${SELECT} where github_id = $1 ${options.includeRemoved ? '' : `and ${ACTIVE}`}`, [githubId]);
+  return row ? toRepo(row) : null;
+}
+
+/**
+ * What storing a GitHub id came to: stored now, already this one, the row
+ * holding another id already, or another row holding this one, which is the
+ * same GitHub repository under a second row and is reported, never thrown.
+ */
+export type SetGithubIdOutcome = 'set' | 'already' | 'other' | { conflict: RepoRecord };
+
+/** Postgres's code for a unique violation. */
+const UNIQUE_VIOLATION = '23505';
+
+/**
+ * Stores GitHub's id for a row that has none yet. A row's id is never
+ * replaced: that would let a different repository that took the name take
+ * the row over with it.
+ */
+export async function setGithubId(repoId: string, githubId: string): Promise<SetGithubIdOutcome> {
+  try {
+    const stored = await queryOne<{ github_id: string }>(
+      'update repos set github_id = $2, updated_at = now() where id = $1 and github_id is null returning github_id',
+      [repoId, githubId],
+    );
+    if (stored) return 'set';
+  } catch (error) {
+    if ((error as { code?: string }).code !== UNIQUE_VIOLATION) throw error;
+    const holder = await queryOne<RepoRow>(`${SELECT} where github_id = $1`, [githubId]);
+    if (holder) return { conflict: toRepo(holder) };
+    throw error;
+  }
+  const current = await queryOne<{ github_id: string | null }>('select github_id from repos where id = $1', [repoId]);
+  return current?.github_id === githubId ? 'already' : 'other';
+}
+
+/** Where a move was heard of: a delivery, the reconcile, or a person adding the repository under its new name. */
+export type MoveSource = 'webhook' | 'reconcile' | 'add';
+
+/** Who the audit log says moved a repository: OpenADLC itself, following GitHub. */
+export const MOVE_ACTOR = 'openadlc';
+
+export interface MoveResult {
+  outcome: 'moved' | 'unchanged';
+  repo: RepoRecord;
+  /** The full name the row had before. */
+  from: string;
+}
+
+/**
+ * The refs that carry a repository's short name (`name#12`, `name@abc1234`)
+ * and are resolved back to it by name (`parseRef`): a rename that left them
+ * would cut the repository's tasks and threads off from it. Matched with
+ * `left(…) in (…)`, not `like`: a name may hold `_`, which `like` reads as any
+ * character.
+ */
+const REF_TABLES = [
+  { table: 'tasks', where: 'repo_id = $3' },
+  { table: 'threads', where: 'repo_id = $3' },
+  { table: 'attachments', where: 'repo_id = $3' },
+  { table: 'task_inbox', where: 'task_id in (select id from tasks where repo_id = $3)' },
+] as const;
+
+async function rewriteRefs(client: PoolClient, repoId: string, oldName: string, newName: string): Promise<void> {
+  for (const { table, where } of REF_TABLES) {
+    await client.query(
+      `update ${table} set subject_ref = $2::text || substr(subject_ref, length($1::text) + 1)
+       where ${where} and left(subject_ref, length($1::text) + 1) in ($1::text || '#', $1::text || '@')`,
+      [oldName, newName, repoId],
+    );
+  }
+}
+
+/**
+ * Follows a repository GitHub transferred or renamed: the row takes the full
+ * name GitHub answered for its id, and keeps its id, settings, issues, tasks
+ * and history. One transaction covers the row, the plan limits and any release
+ * recipe that publishes to it by name, the refs a rename changes, and the
+ * `repo.moved` audit row the board's activity reads. Either all of them
+ * change or none do.
+ *
+ * A name another row holds, removed or not, by full name or by short name,
+ * is refused with `RepoNameTaken` and changes nothing: OpenADLC names a
+ * repository by its short name alone. A rename into a ref a thread already
+ * has is refused too, by the threads' unique constraint. The name given is
+ * GitHub's answer to a lookup by id, never a delivery's
+ * (`apps/bridge/src/repo-move.ts`).
+ */
+export async function moveRepo(input: {
+  repoId: string;
+  fullName: string;
+  githubId?: string | null;
+  actor?: string;
+  source: MoveSource;
+}): Promise<MoveResult | null> {
+  return withTransaction(async (client) => {
+    const locked = (await client.query<RepoRow>(`${SELECT} where id = $1 for update`, [input.repoId])).rows[0];
+    if (!locked) return null;
+    const from = locked.full_name;
+    if (from === input.fullName) return { outcome: 'unchanged' as const, repo: toRepo(locked), from };
+
+    const name = input.fullName.slice(input.fullName.indexOf('/') + 1);
+    const taken = (
+      await client.query<RepoRow>(`${SELECT} where id <> $1 and (lower(full_name) = lower($2) or lower(name) = lower($3)) limit 1`, [
+        input.repoId,
+        input.fullName,
+        name,
+      ])
+    ).rows[0];
+    if (taken) throw new RepoNameTaken(input.fullName, toRepo(taken));
+
+    const moved = (
+      await client.query<RepoRow>(
+        `update repos set full_name = $2, name = $3, github_id = coalesce(github_id, $4), updated_at = now()
+         where id = $1
+         returning ${COLUMNS}`,
+        [input.repoId, input.fullName, name, input.githubId ?? null],
+      )
+    ).rows[0];
+    if (!moved) throw new Error(`failed to move repo ${from}`);
+
+    if (from.toLowerCase() !== input.fullName.toLowerCase()) {
+      // A refusal left under the new name, by a repository long gone, would
+      // stand in the way of the primary key.
+      await client.query('delete from repo_plan_limits where lower(repo_full_name) = lower($1)', [input.fullName]);
+    }
+    await client.query('update repo_plan_limits set repo_full_name = $2 where lower(repo_full_name) = lower($1)', [from, input.fullName]);
+    await client.query('update repos set release_repo = $2, updated_at = now() where lower(release_repo) = lower($1)', [from, input.fullName]);
+    if (locked.name !== name) await rewriteRefs(client, input.repoId, locked.name, name);
+
+    await client.query('insert into audit (actor, action, target, payload) values ($1,$2,$3,$4)', [
+      input.actor ?? MOVE_ACTOR,
+      'repo.moved',
+      input.fullName,
+      JSON.stringify({
+        repoId: input.repoId,
+        githubId: moved.github_id ?? null,
+        from,
+        to: input.fullName,
+        fromName: locked.name,
+        toName: name,
+        source: input.source,
+      }),
+    ]);
+    return { outcome: 'moved' as const, repo: toRepo(moved), from };
+  });
 }
 
 /** The colours of the repositories OpenADLC works in, for the next one to be given its own. */
@@ -260,29 +423,30 @@ export async function addRepo(
   input: Omit<RepoInput, 'defaultBranch'> & {
     /** GitHub's default branch, or null when GitHub could not be asked: a new row gets `main`, one already here keeps its own. */
     defaultBranch: string | null;
+    /** GitHub's id of the repository, when GitHub said it: a row holding it is this repository, whatever its stored name. */
+    githubId?: string | null;
   },
 ): Promise<{ repo: RepoRecord; outcome: AddOutcome }> {
+  // A repository GitHub moved is the row that holds its id, now under its new
+  // name. Added again, it is followed and brought back, never refused as a
+  // namesake of itself.
+  if (input.githubId) {
+    const holder = await queryOne<RepoRow>(`${SELECT} where github_id = $1`, [input.githubId]);
+    if (holder) {
+      if (holder.full_name !== input.fullName) {
+        await moveRepo({ repoId: holder.id, fullName: input.fullName, githubId: input.githubId, source: 'add' });
+      }
+      return restore(holder.id, holder, input);
+    }
+  }
+
   const known = await queryOne<RepoRow>(`${SELECT} where lower(full_name) = lower($1)`, [input.fullName]);
   if (known) {
-    // Told apart from the repositories it joins, rather than remembered: a
-    // colour it gave back when it was removed may be somebody else's now.
-    const inUse = known.removed_at ? await colorsInUse() : [];
-    const color = inUse.includes(known.color) ? nextRepoColor(inUse) : known.color;
-    // Its default branch is GitHub's, which may have been renamed since; the
-    // rest of its settings are its own.
-    const row = await queryOne<RepoRow>(
-      `update repos set
-         removed_at = null,
-         owner_bot_id = coalesce(owner_bot_id, $2),
-         color = $3,
-         default_branch = coalesce($4, default_branch),
-         updated_at = now()
-       where id = $1
-       returning ${COLUMNS}`,
-      [known.id, input.ownerBotId, color, input.defaultBranch],
-    );
-    if (!row) throw new Error(`failed to add repo ${input.fullName}`);
-    return { repo: toRepo(row), outcome: known.removed_at ? 'restored' : 'already' };
+    // The name is the one stored, but GitHub says it is another repository:
+    // the one the row was for moved away, and somebody else took its name.
+    if (input.githubId && known.github_id && known.github_id !== input.githubId) throw new RepoNameTaken(input.fullName, toRepo(known));
+    if (input.githubId && !known.github_id) await setGithubId(known.id, input.githubId);
+    return restore(known.id, known, input);
   }
 
   const namesake = await queryOne<RepoRow>(`${SELECT} where lower(name) = lower($1)`, [input.name]);
@@ -290,8 +454,8 @@ export async function addRepo(
 
   const color = nextRepoColor(await colorsInUse());
   const row = await queryOne<RepoRow>(
-    `insert into repos (name, full_name, owner_bot_id, concurrency, stage_modes, spec_required_labels, human_review_paths, default_branch, color)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+    `insert into repos (name, full_name, owner_bot_id, concurrency, stage_modes, spec_required_labels, human_review_paths, default_branch, color, github_id)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
      returning ${COLUMNS}`,
     [
       input.name,
@@ -303,10 +467,38 @@ export async function addRepo(
       input.humanReviewPaths,
       input.defaultBranch ?? 'main',
       color,
+      input.githubId ?? null,
     ],
   );
   if (!row) throw new Error(`failed to add repo ${input.fullName}`);
   return { repo: toRepo(row), outcome: 'added' };
+}
+
+/** A row already here, brought back as `addRepo` says: its settings kept, and its colour unless another took it meanwhile. */
+async function restore(
+  repoId: string,
+  known: Pick<RepoRow, 'color' | 'removed_at'>,
+  input: { fullName: string; ownerBotId: string | null; defaultBranch: string | null },
+): Promise<{ repo: RepoRecord; outcome: AddOutcome }> {
+  // Told apart from the repositories it joins, rather than remembered: a
+  // colour it gave back when it was removed may be somebody else's now.
+  const inUse = known.removed_at ? await colorsInUse() : [];
+  const color = inUse.includes(known.color) ? nextRepoColor(inUse) : known.color;
+  // Its default branch is GitHub's, which may have been renamed since; the
+  // rest of its settings are its own.
+  const row = await queryOne<RepoRow>(
+    `update repos set
+       removed_at = null,
+       owner_bot_id = coalesce(owner_bot_id, $2),
+       color = $3,
+       default_branch = coalesce($4, default_branch),
+       updated_at = now()
+     where id = $1
+     returning ${COLUMNS}`,
+    [repoId, input.ownerBotId, color, input.defaultBranch],
+  );
+  if (!row) throw new Error(`failed to add repo ${input.fullName}`);
+  return { repo: toRepo(row), outcome: known.removed_at ? 'restored' : 'already' };
 }
 
 /**

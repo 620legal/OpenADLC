@@ -2474,3 +2474,43 @@ the same. The dialog then lists what is left, why, and what finishes it; the
 
 What a past removal did is in the audit log, which the bridge serves to an
 admin at `GET /v1/audit`, under the actions in the table above.
+
+## A repository moved or was renamed on GitHub
+
+OpenADLC follows a repository by its GitHub id, not its name
+(docs/adr/0104). When GitHub transfers a repository to another owner, or
+renames it, the repository's row takes the new name in place. Its settings,
+board items, tasks and history stay with it, and it is not added again.
+
+- **When it is followed.** It is followed at the next reconcile, every quarter
+  hour and at start, which asks GitHub what the repository's id is called now.
+  If the app is subscribed to the `repository` event, it is followed as soon
+  as GitHub sends it. A warning card, “The OpenADLC app is not subscribed to
+  “Repository””, says when it is not; tick **Repository** under **Subscribe
+  to events** on the app's page, as [self-hosting](self-hosting.md) says.
+  The reconcile's log names both names, `acme/api: moved on GitHub to
+  janedoe/api; followed`, and the board's activity shows `acme/api moved on
+  GitHub to janedoe/api`.
+- **A rename changes the short name** that cards, threads and `openadlc watch`
+  use, so `api#7` becomes `api2#7`. Old audit entries keep the old name.
+- **After a transfer, the app must be installed on the new owner.** The
+  repository is in the new owner's installation of the app, and OpenADLC
+  finds it there by its id. If the new owner has not installed the app, or
+  installed it on other repositories only, nothing reaches the repository,
+  and the app-installed card says what to do.
+- **A move that was not followed** says why in the log: `acme/api moved on
+  GitHub to janedoe/api2, and was not followed: OpenADLC already has a
+  repository called api2 …`. Another repository OpenADLC works in has that
+  name, and OpenADLC names a repository by its short name alone. Remove one of
+  them, or rename it on GitHub.
+- **A row that stores no id yet** (one added before the bridge stored ids,
+  which GitHub has not been asked about since) is followed through GitHub's
+  redirect from the old name. If it reads `<name> is the same GitHub
+  repository as <other>; left without an id`, two rows are one repository on
+  GitHub, usually an old entry in `config/repos.yaml`. Change that entry to
+  the new name.
+- **Adding it under the new name** brings back the row that holds its id,
+  even a removed one, rather than refusing it as a namesake.
+- **hostd's mirror** is kept by full name. After a move, the next task clones
+  a fresh one under the new name. Set-aside refs of unpushed commits in the
+  old mirror are not carried across, and the old folder is left in place.

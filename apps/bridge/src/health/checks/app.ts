@@ -3,6 +3,7 @@ import {
   MANIFEST_PERMISSIONS,
   PERMISSION_NAMES,
   RELEASE_EVENT,
+  REPOSITORY_EVENT,
   REQUIRED_APP_PERMISSIONS,
   WEBHOOK_EVENTS,
   WEBHOOK_EVENT_NAMES,
@@ -370,16 +371,21 @@ export function appChecks(reader: AppReader): AppChecks {
           results.push({ subject: `event:${event}`, ok: true, fixed: `The OpenADLC app is subscribed to “${named}” now` });
           continue;
         }
+        // The reconcile follows a moved or renamed repository on its own
+        // (`repo-move.ts`): without the event it is followed later, not lost.
+        const optional = event === REPOSITORY_EVENT;
         results.push({
           subject: `event:${event}`,
           ok: false,
-          severity: 'blocking',
+          severity: optional ? 'warning' : 'blocking',
           title: `The OpenADLC app is not subscribed to “${named}”`,
           detail:
             `On the app’s Permissions & events page, under Subscribe to events, tick “${named}” and save` +
             (event === 'deployment_status'
               ? '. It is offered once the app has “Deployments” as Read-only, under Repository permissions on the same page. Until it is ticked, no change is labelled deployed:testing or deployed:prod, and no promoted candidate’s card moves to Done.'
-              : `. The bridge acts on it, and GitHub sends it only to an app that asks.`),
+              : optional
+                ? '. Until it is ticked, a repository GitHub moves or renames is followed at the next reconcile rather than at once.'
+                : `. The bridge acts on it, and GitHub sends it only to an app that asks.`),
           action: { label: 'Open the app’s permissions and events', url: page },
           facts: { event, permissionsUrl: page },
         });

@@ -113,6 +113,37 @@ export async function installationTokenFor(
 }
 
 /**
+ * An installation token for the installation that holds one repository,
+ * found by GitHub's id of it rather than by its name.
+ *
+ * After a repository is transferred, `GET /repos/{old name}/installation` no
+ * longer finds the new owner's installation, and the bridge does not yet
+ * know the new name: that is what it is about to ask. So each installation
+ * the app has, suspended ones left out, is asked to mint a token scoped to
+ * the id, and the first that can is the one that holds the repository. The
+ * token is scoped to that one repository, as `installationTokenFor`'s is.
+ */
+export async function installationTokenForRepositoryId(
+  api: AppApi,
+  credentials: AppCredentials,
+  repositoryId: string,
+  now = Date.now(),
+): Promise<{ token: string; expiresAt: string | null; installationId: number }> {
+  const jwt = appJwt(credentials, now);
+  for (const installation of await appInstallations(api, credentials, now)) {
+    if (installation.suspended) continue;
+    // A 422 or 404 is an installation that does not hold the repository.
+    const minted = await api
+      .request<{ token?: string; expires_at?: string }>('POST', `/app/installations/${installation.id}/access_tokens`, jwt, {
+        repository_ids: [Number(repositoryId)],
+      })
+      .catch(() => null);
+    if (minted?.token) return { token: minted.token, expiresAt: minted.expires_at ?? null, installationId: installation.id };
+  }
+  throw new Error(`the OpenADLC app is not installed on any account that holds repository ${repositoryId}`);
+}
+
+/**
  * What the repository rules need from the app itself: its id, which names it
  * as the rulesets' bypass actor, and the checks only it may satisfy —
  * `review-gate`, once it holds Checks: write and so publishes the gate.

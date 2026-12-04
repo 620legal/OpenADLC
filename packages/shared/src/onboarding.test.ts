@@ -19,6 +19,7 @@ import {
   suggestBotEmail,
   suggestedLogin,
   WEBHOOK_EVENTS,
+  REPOSITORY_EVENT,
   WEBHOOK_EVENT_NAMES,
   yourAppsUrl,
 } from './onboarding.js';
@@ -175,7 +176,7 @@ describe('where to create the app', () => {
 });
 
 describe('the webhook subscribes to what the bridge acts on', () => {
-  it('names the seven events and nothing else', () => {
+  it('names the eight events and nothing else', () => {
     expect([...WEBHOOK_EVENTS]).toEqual([
       'issues',
       'issue_comment',
@@ -186,6 +187,8 @@ describe('the webhook subscribes to what the bridge acts on', () => {
       'deployment_status',
       // What moves the cards of a repository that ships by release to Done.
       'release',
+      // What says at once that a repository was moved or renamed; the reconcile finds it without.
+      'repository',
     ]);
   });
 
@@ -193,6 +196,8 @@ describe('the webhook subscribes to what the bridge acts on', () => {
     for (const event of WEBHOOK_EVENTS) expect(WEBHOOK_EVENT_NAMES[event]).toBeTruthy();
     expect(WEBHOOK_EVENT_NAMES.deployment_status).toBe('Deployment status');
     expect(WEBHOOK_EVENT_NAMES.release).toBe('Release');
+    expect(WEBHOOK_EVENT_NAMES.repository).toBe('Repository');
+    expect(REPOSITORY_EVENT).toBe('repository');
   });
 });
 
