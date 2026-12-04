@@ -14,11 +14,13 @@ import {
   RELEASE_IMAGE_DIGESTS,
   RELEASE_IMAGE_REGISTRY,
   RELEASE_IMAGES,
+  REPOSITORY_ID,
   recordedImageDigests,
   recordsImageDigests,
   releaseAssetUrl,
   releaseImageName,
   releaseImageRef,
+  type ExpectedRepositoryId,
   type MovedImageTag,
   type PublishedRelease,
   type ReleaseImage,
@@ -82,6 +84,12 @@ export interface CloudInstall {
   mirror: string;
   /** The repository releases are taken from. */
   repo: string;
+  /**
+   * Its numeric id, as the module's `release_repository_id` gives it
+   * (`OPENADLC_RELEASE_REPO_ID`): what a release's attestation must name.
+   * Null when the module names none, or something that is not an id.
+   */
+  repoId: string | null;
   /** The module's `self_update`: whether this bridge may deploy its own services. */
   selfUpdate: boolean;
   hostdUrl: string;
@@ -109,6 +117,9 @@ export function cloudInstallFrom(env: NodeJS.ProcessEnv): { install: CloudInstal
       mirror: value('OPENADLC_RELEASE_MIRROR').replace(/\/+$/, ''),
       // The module's own default is the same repository (infra/gcp, `release_repository`).
       repo: value('OPENADLC_RELEASE_REPO') || PROJECT_REPOSITORY,
+      // Digits or nothing: a malformed id holds nothing, and the bridge goes
+      // on to its own record (`expectedRepositoryId`).
+      repoId: REPOSITORY_ID.test(value('OPENADLC_RELEASE_REPO_ID')) ? value('OPENADLC_RELEASE_REPO_ID') : null,
       // Only `on` deploys: a module from before the variable granted the
       // bridge nothing to deploy with.
       selfUpdate: value('OPENADLC_SELF_UPDATE') === 'on',
@@ -529,7 +540,7 @@ export class CloudUpdate {
    * A recorded digest is taken whatever its tag names now; a tag that names
    * another is answered in `moved`, for the row and the audit log to say.
    */
-  async verify(repo: string, release: Pick<PublishedRelease, 'tag' | 'assets'>, commit: string): Promise<CheckedImages> {
+  async verify(repo: string, release: Pick<PublishedRelease, 'tag' | 'assets'>, commit: string, repositoryId: ExpectedRepositoryId): Promise<CheckedImages> {
     const tag = release.tag;
     const recorded = recordsImageDigests(release)
       ? await this.recordedDigests(repo, tag, commit).catch((error: unknown) => {
@@ -549,7 +560,7 @@ export class CloudUpdate {
           throw new Error(`could not resolve ${releaseImageRef(repo, image, tag)} to a digest: ${message(error)}`);
         });
       }
-      const problem = await this.checkImage(repo, image, digest, tag, commit);
+      const problem = await this.checkImage(repo, image, digest, tag, commit, repositoryId);
       if (problem) throw new Error(`${problem}, so nothing is rolled`);
       refs[image] = this.mirrorRef(repo, image, digest);
     }
@@ -564,9 +575,10 @@ export class CloudUpdate {
    * bounded in time and size, and written one bundle a line to a file of the
    * run's own, which `gh attestation verify --bundle` checks with no GitHub
    * credential and is removed after. The API's answer is data: only what gh
-   * verifies against Sigstore's root counts.
+   * verifies against Sigstore's root counts, and only when the certificate
+   * names `repositoryId` as the repository it was made in.
    */
-  async checkImage(repo: string, image: ReleaseImage, digest: string, tag: string, commit: string): Promise<string | null> {
+  async checkImage(repo: string, image: ReleaseImage, digest: string, tag: string, commit: string, repositoryId: ExpectedRepositoryId): Promise<string | null> {
     const subject = `${releaseImageName(repo, image)}@${digest}`;
     let bundles: string[];
     try {
@@ -590,7 +602,7 @@ export class CloudUpdate {
       } catch (error) {
         return `gh attestation verify refused ${subject} as ${tag}'s: ${message(error).slice(0, 500)}`;
       }
-      const problem = attestationRunProblem(verified, { repo, tag });
+      const problem = attestationRunProblem(verified, { repo, tag, repositoryId });
       return problem ? `${problem}, for ${subject}` : null;
     } finally {
       rmSync(dir, { recursive: true, force: true });

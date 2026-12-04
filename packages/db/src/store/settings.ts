@@ -72,6 +72,13 @@ export const SETTING_KEYS = [
   'selfUpdateRun',
   'selfUpdateLast',
   'selfUpdateCandidate',
+  // The repository id self-update recorded for the release repository it was
+  // configured with (`ReleaseRepositoryRecord`, JSON), on the first update
+  // that had no other id to hold a release to. Later releases must come from
+  // that id, so a namesake that takes a freed name is refused
+  // (docs/adr/0103-a-release-is-pinned-to-its-repositorys-id.md). Not a
+  // runtime setting: a backup carries it, and a restore keeps the pin.
+  'selfUpdateRepository',
   // What the header on every post OpenADLC writes calls this install (`OpenADLC_<org>` when unset).
   'installName',
   // `audit` (the default) or `enforce`: whether a crew post whose signature does not check still counts.

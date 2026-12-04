@@ -103,6 +103,7 @@ const SETTING_LABELS: Record<string, string> = {
   engineUpdateMinReleaseAgeDays: 'How many days old a release must be before an engine update takes it',
   systemToolSchedules: 'When each tool updates, and its pin',
   selfUpdateSchedule: 'When OpenADLC updates itself',
+  selfUpdateRepository: 'The repository id OpenADLC takes its releases from',
   systemTimeZone: 'The install’s time zone',
   installName: 'The install’s name on its posts',
   attributionMode: 'Whether a crew post that does not check still counts',
@@ -129,6 +130,7 @@ const SETTING_LABELS: Record<string, string> = {
 const STRUCTURED_SETTINGS = new Set([
   'systemToolSchedules',
   'selfUpdateSchedule',
+  'selfUpdateRepository',
   'humanIds',
   'workPaused',
   'workPausedRepos',
