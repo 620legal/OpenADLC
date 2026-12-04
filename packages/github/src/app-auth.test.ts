@@ -1,6 +1,6 @@
 import { generateKeyPairSync, createVerify } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { appInstallations, appJwt, appRuleFields, appVisibility, installationTokenFor, installedRepositories, type AppApi } from './app-auth.js';
+import { appInstallations, appJwt, appRuleFields, appVisibility, installationTokenFor, installationTokenForRepositoryId, installedRepositories, type AppApi } from './app-auth.js';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -120,6 +120,67 @@ describe('getting a token that can administer one repository', () => {
     await expect(
       installationTokenFor(impl, CREDENTIALS, 'janedoe/openadlc-testbed', NOW),
     ).rejects.toThrow(/not installed on janedoe\/openadlc-testbed/);
+  });
+});
+
+describe('getting a token for a repository by its GitHub id, wherever it moved', () => {
+  /** Installations as GitHub lists them, and which of them can mint for the id. */
+  function api(installations: { id: number; login: string; suspended?: boolean }[], holds: Record<number, number | 'error'>) {
+    const calls: { method: string; path: string; body?: unknown }[] = [];
+    const impl: AppApi = {
+      async request<T>(method: string, path: string, _token: string, body?: unknown): Promise<T> {
+        calls.push({ method, path, body });
+        if (path.startsWith('/app/installations?')) {
+          return installations.map((one) => ({
+            id: one.id,
+            account: { login: one.login, id: one.id * 10, type: 'User' },
+            suspended_at: one.suspended ? '2026-11-01T00:00:00Z' : null,
+          })) as T;
+        }
+        const id = Number(/installations\/(\d+)\//.exec(path)?.[1]);
+        const held = holds[id];
+        if (held === 'error') throw new Error('GitHub 500');
+        const wanted = (body as { repository_ids?: number[] }).repository_ids?.[0];
+        if (held !== wanted) throw new Error('GitHub 422: There is at least one repository that does not exist or is not accessible');
+        return { token: `ghs_${id}`, expires_at: '2026-12-04T20:00:00Z' } as T;
+      },
+    };
+    return { impl, calls };
+  }
+
+  it('mints through the installation that holds it, scoped to that one repository', async () => {
+    // acme's installation no longer holds repository 42 after its transfer to janedoe.
+    const { impl, calls } = api(
+      [
+        { id: 1, login: 'acme' },
+        { id: 2, login: 'janedoe' },
+      ],
+      { 1: 7, 2: 42 },
+    );
+    expect(await installationTokenForRepositoryId(impl, CREDENTIALS, '42', NOW)).toEqual({ token: 'ghs_2', expiresAt: '2026-12-04T20:00:00Z', installationId: 2 });
+    const mints = calls.filter((one) => one.method === 'POST');
+    expect(mints.map((one) => one.path)).toEqual(['/app/installations/1/access_tokens', '/app/installations/2/access_tokens']);
+    expect(mints[1]?.body).toEqual({ repository_ids: [42] });
+  });
+
+  it('passes over a suspended installation, and one that fails', async () => {
+    const { impl, calls } = api(
+      [
+        { id: 1, login: 'acme', suspended: true },
+        { id: 2, login: 'other' },
+        { id: 3, login: 'janedoe' },
+      ],
+      { 1: 42, 2: 'error', 3: 42 },
+    );
+    expect((await installationTokenForRepositoryId(impl, CREDENTIALS, '42', NOW)).installationId).toBe(3);
+    expect(calls.some((one) => one.path === '/app/installations/1/access_tokens')).toBe(false);
+  });
+
+  it('says, naming the id, when no installation holds it', async () => {
+    const { impl } = api([{ id: 1, login: 'acme' }], { 1: 7 });
+    await expect(installationTokenForRepositoryId(impl, CREDENTIALS, '42', NOW)).rejects.toThrow(
+      'the OpenADLC app is not installed on any account that holds repository 42',
+    );
   });
 });
 

@@ -621,6 +621,11 @@ export const REQUIRED_APP_PERMISSIONS = [
  * published. Only such a repository needs it, and the deploy sweep lists its
  * releases besides, so an app without it is said only where one ships that
  * way (`ships-by-release` in the bridge's health checks), and as a warning.
+ *
+ * `repository` tells the bridge at once that GitHub transferred or renamed a
+ * repository OpenADLC works in, which it follows by the repository's id
+ * (`repo-move.ts` in the bridge, docs/adr/0104). The reconcile finds a move
+ * without it, so an app without it is said as a warning, not a block.
  */
 export const WEBHOOK_EVENTS = [
   'issues',
@@ -630,10 +635,14 @@ export const WEBHOOK_EVENTS = [
   'workflow_run',
   'deployment_status',
   'release',
+  'repository',
 ] as const;
 
 /** The event only a repository that ships by release needs; see `WEBHOOK_EVENTS`. */
 export const RELEASE_EVENT = 'release' as const;
+
+/** The event that says at once that a repository was moved or renamed; the reconcile finds it without. See `WEBHOOK_EVENTS`. */
+export const REPOSITORY_EVENT = 'repository' as const;
 
 /**
  * Each event as the app's "Permissions & events" page names it under
@@ -648,4 +657,5 @@ export const WEBHOOK_EVENT_NAMES: Record<(typeof WEBHOOK_EVENTS)[number], string
   workflow_run: 'Workflow run',
   deployment_status: 'Deployment status',
   release: 'Release',
+  repository: 'Repository',
 };

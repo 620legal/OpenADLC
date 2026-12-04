@@ -751,6 +751,19 @@ organization owns), then:
    accept the new permission, on the installation's page; the same check links
    there until it is accepted.
 
+### An app created before OpenADLC followed moved repositories
+
+When GitHub transfers or renames a repository OpenADLC works in, the bridge
+follows it by its GitHub id (docs/adr/0104). The reconcile finds the move on
+its own, within a quarter hour. The `repository` event tells the bridge at
+once, but an app created before OpenADLC asked for it is not subscribed. The
+`app-permissions` check shows a warning card, “The OpenADLC app is not
+subscribed to “Repository””, with a button to the page, and `openadlc doctor`
+prints it. On the app's **Permissions & events** page, under **Subscribe to
+events**, tick **Repository** and **Save changes**. It needs no new
+permission, so no installation has to accept anything, and the card clears at
+the check's next run.
+
 ### An app created before the Security page
 
 The console's Security page lists each repository's open Dependabot,

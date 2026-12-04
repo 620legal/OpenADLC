@@ -131,6 +131,7 @@ export type PullOpenedRow = boardEvents.PullOpenedRow;
 export type ApprovalRow = boardEvents.ApprovalRow;
 export type ReleasePublishedRow = boardEvents.ReleasePublishedRow;
 export type HeldLineRow = boardEvents.HeldLineRow;
+export type RepoMovedRow = boardEvents.RepoMovedRow;
 export type EventWindow = boardEvents.EventWindow;
 
 export interface BoardEventStore {
@@ -148,6 +149,8 @@ export interface BoardEventStore {
   heldLineIn(window: EventWindow): Promise<HeldLineRow[]>;
   /** Hands-off windows turned on and off, and the gates they answered (#383). */
   handsOffAuditIn(window: EventWindow): Promise<HandsOffAuditRow[]>;
+  /** Repositories GitHub moved or renamed that OpenADLC followed (#428). */
+  repoMovedIn(window: EventWindow): Promise<RepoMovedRow[]>;
   liveTasks(): Promise<LiveTaskRow[]>;
   mergeLine(): Promise<LineEntry[]>;
   facts(): Promise<BoardFacts>;
@@ -204,6 +207,7 @@ export function liveBoardEventStore(): BoardEventStore {
     releasesPublishedIn: (window) => boardEvents.releasesPublishedIn(window),
     heldLineIn: (window) => boardEvents.heldLineIn(window),
     handsOffAuditIn: (window) => boardEvents.handsOffAuditIn(window),
+    repoMovedIn: (window) => boardEvents.repoMovedIn(window),
     liveTasks: () => boardEvents.liveTasks(),
     mergeLine: () => mergeLines.line(),
     facts: async () => {
@@ -241,7 +245,8 @@ export type RawEvent =
   | { type: 'pull_request.opened'; row: PullOpenedRow }
   | { type: 'pull_request.lead_approved'; row: ApprovalRow }
   | { type: 'release.published'; row: ReleasePublishedRow }
-  | { type: 'hands_off.on' | 'hands_off.off' | 'hands_off.answered'; row: HandsOffAuditRow };
+  | { type: 'hands_off.on' | 'hands_off.off' | 'hands_off.answered'; row: HandsOffAuditRow }
+  | { type: 'repository.moved'; row: RepoMovedRow };
 
 /**
  * Where every row event is read from, for a window: the live stream and the
@@ -267,6 +272,7 @@ export const SOURCES: readonly ((store: BoardEventStore, window: EventWindow) =>
       type: row.action === 'gate.answer' ? ('hands_off.answered' as const) : row.action,
       row,
     })),
+  async (store, window) => (await store.repoMovedIn(window)).map((row) => ({ type: 'repository.moved' as const, row })),
 ];
 
 /** The holds the history lists: entries waiting on a person now, timed when their row last changed, under the id the stream gives them. */
@@ -309,6 +315,7 @@ export function rawId(raw: RawEvent): string {
     case 'hands_off.on':
     case 'hands_off.off':
     case 'hands_off.answered':
+    case 'repository.moved':
       return `${raw.type}:${raw.row.auditId}`;
   }
 }
@@ -344,6 +351,9 @@ export function subjectOf(raw: RawEvent, facts: Pick<BoardFacts, 'repos'>): stri
     case 'hands_off.on':
     case 'hands_off.off':
       return `hands-off:${raw.row.repo ?? ''}`;
+    case 'repository.moved':
+      // The repository under the name it has now, as its subjects carry it.
+      return raw.row.toName;
   }
 }
 
@@ -428,6 +438,10 @@ export function toBoardEvent(raw: RawEvent, facts: BoardFacts): BoardEvent {
       return { ...base, text: oneLine(`hands-off on for ${repo ?? 'a repository'}${how ? ` ${how}` : ''}, set by ${raw.row.setByLogin ?? raw.row.actor}`) };
     }
     return { ...base, text: oneLine(`hands-off off for ${repo ?? 'a repository'}: ${handsOffEnd(raw.row)}`) };
+  }
+  if (raw.type === 'repository.moved') {
+    const item = { ref, repo: raw.row.to, url: `https://github.com/${raw.row.to}` };
+    return { id: rawId(raw), type: raw.type, at: rawAt(raw), bot: null, item, text: oneLine(`${raw.row.from} moved on GitHub to ${raw.row.to}`) };
   }
   const resolved = itemFor(ref, facts);
   // The pull request's own page: a subject the issues do not list resolves to an issue's address.

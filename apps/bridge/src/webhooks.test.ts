@@ -213,6 +213,9 @@ vi.mock('@openadlc/db', () => ({
   },
   repos: {
     getRepoByName: vi.fn(async () => ({ id: 'repo-1', name: 'openadlc', fullName: 'janedoe/openadlc', defaultBranch: 'main', stageModes: {} })),
+    // No row holds a GitHub id unless a test says so (#428).
+    getRepoByGithubId: vi.fn(async () => null),
+    setGithubId: vi.fn(async () => 'set'),
     listRepos: vi.fn(async () => store.repos),
     getPlanLimits: vi.fn(async () => store.planLimits),
     // No host check unless a test sets one (#327).
@@ -6676,6 +6679,116 @@ describe('what asks for a dispatch', () => {
         async () => ({ id: 'repo-1', name: 'openadlc', fullName: 'janedoe/openadlc', defaultBranch: 'main', stageModes: {} }) as never,
       );
     }
+  });
+
+  describe('a repository GitHub moved (#428)', () => {
+    const DEFAULT_ROW = { id: 'repo-1', name: 'openadlc', fullName: 'janedoe/openadlc', defaultBranch: 'main', stageModes: {} };
+
+    /**
+     * One row, `acme/api` holding GitHub id 42, and a mover that asks GitHub,
+     * which calls it `github` now: the row takes that name when followed.
+     */
+    async function moved(github: string, row: { fullName: string; githubId: string | null } = { fullName: 'acme/api', githubId: '42' }) {
+      const { recordEvent, repos } = await import('@openadlc/db');
+      const state = { id: 'repo-7', name: row.fullName.split('/')[1]!, fullName: row.fullName, githubId: row.githubId, defaultBranch: 'main', stageModes: {} };
+      vi.mocked(repos.getRepoByGithubId).mockImplementation(async (id: string) => (state.githubId === id ? ({ ...state } as never) : null));
+      vi.mocked(repos.getRepoByName).mockImplementation(async (name: string) =>
+        name.toLowerCase() === state.fullName.toLowerCase() || name === state.name ? ({ ...state } as never) : null,
+      );
+      vi.mocked(repos.setGithubId).mockClear();
+      vi.mocked(recordEvent).mockClear();
+      const follow = vi.fn(async (repo: { id: string; fullName: string }) => {
+        if (github === repo.fullName) return { outcome: 'unchanged' as const };
+        const from = state.fullName;
+        state.fullName = github;
+        state.name = github.split('/')[1]!;
+        return { outcome: 'moved' as const, from, to: github };
+      });
+      const { webhooks } = hooks();
+      webhooks.useRepoMoves({ follow });
+      const recorded = () => vi.mocked(recordEvent).mock.calls.map(([event]) => event.payload);
+      return { webhooks, follow, state, recorded, repos };
+    }
+
+    const delivery = (action: string, id: number, fullName: string) =>
+      ({ action, repository: { id, name: fullName.split('/')[1], full_name: fullName }, sender: { login: 'janedoe' } }) as never;
+
+    afterEach(async () => {
+      const { repos } = await import('@openadlc/db');
+      vi.mocked(repos.getRepoByGithubId).mockImplementation(async () => null);
+      vi.mocked(repos.getRepoByName).mockImplementation(async () => DEFAULT_ROW as never);
+    });
+
+    it('follows a transfer through GitHub’s answer, and keeps the row', async () => {
+      const { webhooks, follow, state, recorded } = await moved('janedoe/api');
+      await webhooks.receive('repository', delivery('transferred', 42, 'janedoe/api'), 'delivery-transferred');
+      expect(follow).toHaveBeenCalledWith(expect.objectContaining({ id: 'repo-7', fullName: 'acme/api', githubId: '42' }), 'webhook');
+      expect(state).toMatchObject({ id: 'repo-7', fullName: 'janedoe/api', githubId: '42' });
+      // Ours under the name it has now: recorded in full.
+      expect(recorded()).toEqual([delivery('transferred', 42, 'janedoe/api')]);
+    });
+
+    it('follows a rename the same way', async () => {
+      const { webhooks, follow, state, recorded } = await moved('acme/api2');
+      await webhooks.receive('repository', delivery('renamed', 42, 'acme/api2'), 'delivery-renamed');
+      expect(follow).toHaveBeenCalledTimes(1);
+      expect(state).toMatchObject({ id: 'repo-7', name: 'api2', fullName: 'acme/api2' });
+      expect(recorded()).toEqual([delivery('renamed', 42, 'acme/api2')]);
+    });
+
+    it('takes a later delivery under the new name as ours without asking again', async () => {
+      const { webhooks, follow, recorded } = await moved('acme/api2', { fullName: 'acme/api2', githubId: '42' });
+      await webhooks.receive('issues', delivery('opened', 42, 'acme/api2'), 'delivery-after');
+      expect(follow).not.toHaveBeenCalled();
+      expect(recorded()).toHaveLength(1);
+    });
+
+    it('drops a redelivery under a name the repository no longer has, and never stores that name', async () => {
+      // The row is acme/api2 already; GitHub says so too, and the redelivered event says acme/api.
+      const { webhooks, follow, state, recorded } = await moved('acme/api2', { fullName: 'acme/api2', githubId: '42' });
+      await webhooks.receive('repository', delivery('renamed', 42, 'acme/api'), 'delivery-stale');
+      expect(follow).toHaveBeenCalledTimes(1);
+      expect(state.fullName).toBe('acme/api2');
+      expect(recorded()).toEqual([{ repository: 'acme/api' }]);
+    });
+
+    it('drops a delivery under the stored name that carries another GitHub id, and changes nothing', async () => {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        const { webhooks, follow, state, recorded, repos } = await moved('acme/api');
+        await webhooks.receive('issues', delivery('opened', 99, 'acme/api'), 'delivery-other-id');
+        await webhooks.receive('issues', delivery('opened', 99, 'acme/api'), 'delivery-other-id-2');
+        expect(follow).not.toHaveBeenCalled();
+        expect(vi.mocked(repos.setGithubId)).not.toHaveBeenCalled();
+        expect(state).toMatchObject({ fullName: 'acme/api', githubId: '42' });
+        expect(recorded()).toEqual([{ repository: 'acme/api' }, { repository: 'acme/api' }]);
+        expect(log.mock.calls.map((call) => call[0])).toEqual([
+          '[bridge] ignoring deliveries for acme/api: GitHub repository 99 is not the one OpenADLC works in (42)',
+        ]);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('stores the id of a row that had none at its first delivery', async () => {
+      const { webhooks, recorded, repos } = await moved('acme/api', { fullName: 'acme/api', githubId: null });
+      await webhooks.receive('issues', delivery('opened', 42, 'acme/api'), 'delivery-first');
+      expect(vi.mocked(repos.setGithubId)).toHaveBeenCalledWith('repo-7', '42');
+      expect(recorded()).toHaveLength(1);
+      expect(recorded()[0]).not.toEqual({ repository: 'acme/api' });
+    });
+
+    it('drops a delivery that matches no row, by id or by name, as before', async () => {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        const { webhooks, follow, recorded } = await moved('acme/api');
+        await webhooks.receive('repository', delivery('renamed', 7, 'someone/else'), 'delivery-nobody');
+        expect(follow).not.toHaveBeenCalled();
+        expect(recorded()).toEqual([{ repository: 'someone/else' }]);
+      } finally {
+        log.mockRestore();
+      }
+    });
   });
 
   it('records a managed repository’s delivery, and one with no repository, in full', async () => {

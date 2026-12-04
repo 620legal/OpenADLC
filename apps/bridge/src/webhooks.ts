@@ -78,6 +78,7 @@ import { recordSecurityReview } from './security-findings.js';
 import { NO_TESTING_URL, openQaRun, qaTarget, taskGaveUp } from './scheduler.js';
 import { stageAfterIntake, type StageHandoff } from './stage-handoff.js';
 import { retakeLease, SendBack, type PathPolicyReader } from './send-back.js';
+import type { RepoMoves } from './repo-move.js';
 import { chooseIssueText, editNotTaken } from './vouched-text.js';
 import { workflowFile, type DeployPipeline, type RevertOutcome } from './deploy-pipeline.js';
 import { crewApprovedHead, type HostCheckService } from './host-check-service.js';
@@ -208,7 +209,7 @@ interface WebhookPayload {
   review?: { id?: number; state: string; body?: string | null; html_url?: string; user: { login: string; id?: number }; author_association?: string; commit_id?: string; submitted_at?: string };
   /** On `labeled` and `unlabeled`: the label. */
   label?: { name: string };
-  repository?: { name: string; full_name: string; default_branch?: string };
+  repository?: { id?: number; name: string; full_name: string; default_branch?: string };
   /** On `installation` and `installation_repositories`, the whole installation; on anything else, its id. */
   installation?: { id?: number; account?: { login?: string; type?: string } | null };
   sender?: { login: string; type?: string; id?: number };
@@ -329,6 +330,17 @@ export class Webhooks {
 
   useHostChecks(service: Pick<HostCheckService, 'request' | 'cancel'>): void {
     this.hostChecks = service;
+  }
+
+  /**
+   * The one writer of a repository GitHub moved (`repo-move.ts`), set once at
+   * start-up. Absent, a delivery under a new name is dropped until the
+   * reconcile follows the move.
+   */
+  private moves: Pick<RepoMoves, 'follow'> | null = null;
+
+  useRepoMoves(moves: Pick<RepoMoves, 'follow'>): void {
+    this.moves = moves;
   }
 
   /** The repository's path policy as the dispatcher reads it, when delivery rules are known; else `retakeLease` reads the stored rules. */
@@ -512,7 +524,7 @@ export class Webhooks {
   private readonly strangers = new Set<string>();
 
   /**
-   * Whether a delivery is about a repository OpenADLC works in, by owner and name.
+   * Whether a delivery is about a repository OpenADLC works in.
    *
    * Every handler below finds its repository by name alone, which is what the
    * install keys its issues and tasks by. So a delivery from somebody else's
@@ -520,15 +532,57 @@ export class Webhooks {
    * issue learned as ours and handed to a builder with write access here. Once
    * the app is installable by anyone, anyone can send one. A delivery about no
    * repository, an installation's, is not this check's to refuse.
+   *
+   * GitHub's id of the repository decides first (docs/adr/0104). A row that
+   * holds it under another name is a repository GitHub moved. It is followed
+   * by asking GitHub what the id is called now, never by taking the name the
+   * delivery carries, since a redelivery can carry a name the repository no
+   * longer has. The delivery is ours only under the name the row has after
+   * that. A row found by name that holds another id is a repository that moved
+   * away, and the one that took its name is a stranger. A row with no id yet
+   * takes the delivery's id: its first contact.
    */
   private async ours(repository: WebhookPayload['repository']): Promise<boolean> {
     if (!repository) return true;
-    if (repository.full_name && (await repos.getRepoByName(repository.full_name))) return true;
-    if (!this.strangers.has(repository.full_name)) {
-      this.strangers.add(repository.full_name);
-      console.log(`[bridge] ignoring deliveries for ${repository.full_name}: not a repository OpenADLC works in`);
+    const named = repository.full_name ?? '';
+    const id = typeof repository.id === 'number' && Number.isSafeInteger(repository.id) && repository.id > 0 ? String(repository.id) : null;
+    if (id) {
+      const held = await repos.getRepoByGithubId(id);
+      if (held) {
+        let current = held;
+        if (held.fullName.toLowerCase() !== named.toLowerCase()) {
+          await this.moves?.follow(held, 'webhook').catch(() => null);
+          current = (await repos.getRepoByGithubId(id)) ?? held;
+        }
+        if (current.fullName.toLowerCase() === named.toLowerCase()) return true;
+        this.ignoreOnce(named, `GitHub calls repository ${id} ${current.fullName} now, not ${named}`);
+        return false;
+      }
     }
+    const row = named ? await repos.getRepoByName(named) : null;
+    if (row) {
+      if (id && row.githubId && row.githubId !== id) {
+        this.ignoreOnce(named, `GitHub repository ${id} is not the one OpenADLC works in (${row.githubId})`);
+        return false;
+      }
+      if (id && !row.githubId) {
+        const stored = await repos.setGithubId(row.id, id).catch(() => null);
+        if (stored && typeof stored === 'object') {
+          console.warn(`[bridge] ${named} is the same GitHub repository as ${stored.conflict.fullName}; left without an id`);
+        }
+      }
+      return true;
+    }
+    this.ignoreOnce(named, 'not a repository OpenADLC works in');
     return false;
+  }
+
+  /** Says once per repository and reason that its deliveries are ignored. */
+  private ignoreOnce(fullName: string, why: string): void {
+    const key = `${fullName}: ${why}`;
+    if (this.strangers.has(key)) return;
+    this.strangers.add(key);
+    console.log(`[bridge] ignoring deliveries for ${key}`);
   }
 
   /** Authors a delivery was ignored for, each said once. */
@@ -772,6 +826,12 @@ export class Webhooks {
       case 'installation':
       case 'installation_repositories':
         return this.onInstallation(payload);
+      case 'repository':
+        // A `transferred` or `renamed` one was followed before it got here,
+        // in `ours`, by asking GitHub; the name it carries is never stored.
+        // Its other actions (`archived`, `deleted`, `privatized`…) are not
+        // acted on.
+        return;
 
       default:
         return;

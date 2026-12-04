@@ -296,7 +296,7 @@ const FULL_PERMISSIONS = {
   git_signing_ssh_public_keys: 'write',
 };
 
-const ALL_EVENTS = ['issues', 'issue_comment', 'pull_request', 'pull_request_review', 'workflow_run', 'deployment_status'];
+const ALL_EVENTS = ['issues', 'issue_comment', 'pull_request', 'pull_request_review', 'workflow_run', 'deployment_status', 'repository'];
 
 function appReader(options: {
   permissions?: Record<string, string>;
@@ -1117,5 +1117,44 @@ describe('the keys on an account OpenADLC did not register', () => {
     const card = results.find((result) => result.subject === 'account:openadlc-atlas-janedoe');
     expect(card).toMatchObject({ facts: { signingKeys: { revokeBlockedBy: blocked } } });
     expect(card && 'detail' in card ? card.detail : '').toContain(`Revoke is not offered: ${blocked}`);
+  });
+});
+
+describe('the repository rules after GitHub moved a repository (#428)', () => {
+  type Entry = { id: number; actor: string; action: string; target: string; payload: Record<string, unknown> | null; at: string };
+  const entry = (action: string, target: string, payload: Record<string, unknown>): Entry => ({ id: 1, actor: 'openadlc', action, target, payload, at: '2026-12-01T00:00:00.000Z' });
+
+  function audit(entries: Entry[]) {
+    const asked: string[] = [];
+    const read = async (action: string, target: string) => {
+      asked.push(`${action} ${target}`);
+      return entries.find((one) => one.action === action && one.target === target) ?? null;
+    };
+    return { read, asked };
+  }
+
+  it('reads the last apply under the name it had before the move', async () => {
+    const { lastRulesApply } = await import('../index.js');
+    const applied = entry('repo.rules_applied', 'acme/api', { planRefused: ['environment testing'] });
+    const { read } = audit([applied, entry('repo.moved', 'janedoe/api', { from: 'acme/api', to: 'janedoe/api' })]);
+    expect(await lastRulesApply('janedoe/api', read)).toBe(applied);
+  });
+
+  it('follows several moves back, and prefers an apply under the name it has now', async () => {
+    const { lastRulesApply } = await import('../index.js');
+    const old = entry('repo.rules_applied', 'acme/api', {});
+    const moves = [entry('repo.moved', 'acme/api2', { from: 'acme/api' }), entry('repo.moved', 'janedoe/api2', { from: 'acme/api2' })];
+    expect(await lastRulesApply('janedoe/api2', audit([old, ...moves]).read)).toBe(old);
+    const now = entry('repo.rules_applied', 'janedoe/api2', {});
+    expect(await lastRulesApply('janedoe/api2', audit([old, now, ...moves]).read)).toBe(now);
+  });
+
+  it('is none for a repository never applied and never moved, and stops after five moves', async () => {
+    const { lastRulesApply } = await import('../index.js');
+    expect(await lastRulesApply('acme/api', audit([]).read)).toBeNull();
+    const chain = Array.from({ length: 8 }, (_, index) => entry('repo.moved', `acme/r${index + 1}`, { from: `acme/r${index}` }));
+    const { read, asked } = audit([entry('repo.rules_applied', 'acme/r0', {}), ...chain]);
+    expect(await lastRulesApply('acme/r8', read)).toBeNull();
+    expect(asked.filter((one) => one.startsWith('repo.rules_applied'))).toHaveLength(6);
   });
 });

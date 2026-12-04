@@ -14,6 +14,7 @@ import {
   mergedIn,
   pullsOpenedIn,
   releasesPublishedIn,
+  repoMovedIn,
   startedIn,
 } from './board-events.js';
 
@@ -107,6 +108,14 @@ describe('the board feed’s reads', () => {
     expect(sql()).toMatch(/a\.action in \('hands_off\.on', 'hands_off\.off'\)/);
     expect(sql()).toMatch(/a\.action = 'gate\.answer' and a\.payload->>'channel' = 'hands_off'/);
     expect(sql()).toMatch(/left join gates g/);
+    expectWindowed('a.at');
+  });
+
+  it('reads the repositories GitHub moved that OpenADLC followed, from their repo.moved audit rows', async () => {
+    vi.mocked(query).mockResolvedValue([{ id: '9', at: since, target: 'janedoe/api2', from_name: 'acme/api', to_name: 'janedoe/api2', to_short: 'api2' }]);
+    expect(await repoMovedIn({ from: since, to: until })).toEqual([{ auditId: '9', at: since.toISOString(), from: 'acme/api', to: 'janedoe/api2', toName: 'api2' }]);
+    expect(sql()).toMatch(/a\.action = 'repo\.moved'/);
+    expect(params().slice(0, 2)).toEqual([since, until]);
     expectWindowed('a.at');
   });
 

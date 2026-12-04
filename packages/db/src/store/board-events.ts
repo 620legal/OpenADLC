@@ -247,6 +247,40 @@ export async function handsOffAuditIn(window: EventWindow): Promise<HandsOffAudi
   }));
 }
 
+export interface RepoMovedRow {
+  auditId: string;
+  at: string;
+  /** Full names before and after. */
+  from: string;
+  to: string;
+  /** Short names before and after: they differ on a rename. */
+  toName: string;
+}
+
+/**
+ * Repositories GitHub transferred or renamed that OpenADLC followed in the
+ * window: the `repo.moved` audit rows `moveRepo` writes in the move's own
+ * transaction (`store/repos.ts`, docs/adr/0104).
+ */
+export async function repoMovedIn(window: EventWindow): Promise<RepoMovedRow[]> {
+  const rows = await windowed<{ id: string; from_name: string | null; to_name: string | null; to_short: string | null; target: string }>(
+    `select a.id::text as id, a.at, a.target, a.payload->>'from' as from_name, a.payload->>'to' as to_name, a.payload->>'toName' as to_short
+     from audit a
+     where a.action = 'repo.moved' and ${windowWhere('a.at')}`,
+    window,
+  );
+  return rows.map((row) => {
+    const to = row.to_name ?? row.target;
+    return {
+      auditId: row.id,
+      at: row.at.toISOString(),
+      from: row.from_name ?? '',
+      to,
+      toName: row.to_short ?? to.slice(to.indexOf('/') + 1),
+    };
+  });
+}
+
 export interface HeldLineRow {
   id: string;
   at: string;

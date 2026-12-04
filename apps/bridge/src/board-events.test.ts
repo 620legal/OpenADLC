@@ -19,6 +19,7 @@ import {
   type LineEntry,
   type PullOpenedRow,
   type ReleasePublishedRow,
+  type RepoMovedRow,
 } from './board-events.js';
 import { costCapGate } from '@openadlc/shared';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -77,6 +78,7 @@ function fakeStore() {
     releases: [] as ReleasePublishedRow[],
     heldLine: [] as HeldLineRow[],
     handsOff: [] as HandsOffAuditRow[],
+    moved: [] as RepoMovedRow[],
     line: [] as LineEntry[],
     live: [] as LiveTaskRow[],
     facts: FACTS,
@@ -101,6 +103,7 @@ function fakeStore() {
     releasesPublishedIn: async (window) => read(tables.releases, window, (row) => row.runId),
     heldLineIn: async (window) => read(tables.heldLine, window, (row) => row.id),
     handsOffAuditIn: async (window) => read(tables.handsOff, window, (row) => row.auditId),
+    repoMovedIn: async (window) => read(tables.moved, window, (row) => row.auditId),
     liveTasks: async () => tables.live,
     mergeLine: async () => tables.line,
     facts: async () => {
@@ -397,6 +400,7 @@ function seedEveryType(tables: ReturnType<typeof fakeStore>['tables']): void {
   tables.handsOff.push(handsOffRow('h1', later(10), {}));
   tables.handsOff.push(handsOffRow('h2', later(11), { action: 'gate.answer', repo: null, duration: null, subject: 'OpenADLC#227', question: 'Which?', answer: 'b' }));
   tables.handsOff.push(handsOffRow('h3', later(12), { action: 'hands_off.off', by: 'openadlc', why: 'expired' }));
+  tables.moved.push({ auditId: 'mv1', at: later(13), from: '620legal/OpenADLC', to: 'orzelig/OpenADLC', toName: 'OpenADLC' });
 }
 
 /** What both reads must agree on: everything but a merge-line hold's time, which the stream takes as when it saw it. */
@@ -441,6 +445,7 @@ describe('the new event types', () => {
         'hands_off.on',
         'hands_off.answered',
         'hands_off.off',
+        'repository.moved',
       ]),
     );
     expect(shape(history.events)).toEqual(shape(heard));
@@ -530,6 +535,25 @@ describe('the new event types', () => {
     expect(events.find((event) => event.type === 'hands_off.on')!.item).toEqual({ ref: 'hands-off:620legal/OpenADLC', repo: '620legal/OpenADLC', url: null });
   });
 
+  it('says a repository GitHub moved was followed, with both names, under the name it has now', async () => {
+    const { tables, store } = fakeStore();
+    const { feed, heard } = await watching(store);
+    tables.moved.push({ auditId: 'mv1', at: later(1), from: 'acme/api', to: 'janedoe/api2', toName: 'api2' });
+    await feed.probe();
+    tables.now = new Date(NOW.getTime() + 60_000);
+    const { events } = await readHistory(store);
+    const expected = {
+      id: 'repository.moved:mv1',
+      type: 'repository.moved',
+      at: later(1),
+      bot: null,
+      item: { ref: 'api2', repo: 'janedoe/api2', url: 'https://github.com/janedoe/api2' },
+      text: 'acme/api moved on GitHub to janedoe/api2',
+    };
+    expect(events).toEqual([expected]);
+    expect(heard).toEqual([expected]);
+  });
+
   it('names the lead seat as the crew names it now', () => {
     expect(leadSeatOf(DEFAULT_REVIEW, FACTS.crew)).toBe('lead-reviewer');
     expect(leadSeatOf(DEFAULT_REVIEW, [{ name: 'Lucy', slot: 'lead-reviewer', githubLogin: null }])).toBe('Lucy');
@@ -538,7 +562,7 @@ describe('the new event types', () => {
   it('is built nowhere but in board-events.ts', () => {
     // A writer that built its own event would be the emit ADR 0021 rules out.
     const root = join(import.meta.dirname, '..', '..', '..');
-    const builds = /type:\s*'(task\.started|question\.asked|task\.capped|merged|pull_request\.(held|opened|lead_approved)|release\.published)'/;
+    const builds = /type:\s*'(task\.started|question\.asked|task\.capped|merged|pull_request\.(held|opened|lead_approved)|release\.published|repository\.moved)'/;
     const found: string[] = [];
     const walk = (dir: string): void => {
       for (const name of readdirSync(dir)) {
