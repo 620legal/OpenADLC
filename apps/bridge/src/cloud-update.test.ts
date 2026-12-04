@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SettingKey } from '@openadlc/db';
-import { imageAttestationCheckArgs, nextRelease, releaseAssets, selfUpdateAttention, type ReleaseImage, type SelfUpdateLast } from '@openadlc/shared';
+import { imageAttestationCheckArgs, nextRelease, PROJECT_REPOSITORY_ID, releaseAssets, selfUpdateAttention, type ReleaseImage, type SelfUpdateLast } from '@openadlc/shared';
 import type { CloudSelfUpdateRun } from './cloud-update.js';
 
 vi.mock('@openadlc/db', () => ({ audit: vi.fn(), settings: {} }));
@@ -118,7 +118,9 @@ class World {
   /** GitHub refuses the token on the attestations API, as it does one expired. */
   refuseToken = false;
   /** What `gh` says of a check: refused for an image, or a tag; the run behind the release's attestation. */
-  gh: { failImage?: ReleaseImage; failTag?: string; trigger?: string } = {};
+  gh: { failImage?: ReleaseImage; failTag?: string; trigger?: string; repoId?: { tag: string; id: string } } = {};
+  /** What GitHub answers for the release repository's name: its spelling now, and its id. */
+  github: { name: string; id: number } = { name: REPO, id: Number(PROJECT_REPOSITORY_ID) };
   mutable = new Set<string>();
   /** Draft releases listed between the newest two and the one in use, so it falls onto a later page. */
   drafts = 0;
@@ -297,7 +299,7 @@ class World {
       // Two bundles, as GitHub keeps one per attestation; gh picks by predicate.
       return Response.json({ attestations: [{ bundle: { mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json', subject: asked } }, { bundle: { mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json', other: true } }] });
     }
-    if (url === `https://api.github.com/repos/${REPO}`) return Response.json({ full_name: REPO });
+    if (url === `https://api.github.com/repos/${REPO}`) return Response.json({ full_name: this.github.name, id: this.github.id });
     const listing = new RegExp(`^https://api\\.github\\.com/repos/${REPO}/releases\\?per_page=30(?:&page=(\\d+))?$`).exec(url);
     if (listing) {
       const page = Number(listing[1] ?? '1');
@@ -362,7 +364,8 @@ class World {
     if (image === this.gh.failImage || tag === this.gh.failTag) throw new Error('gh attestation verify exited 1: no attestations matched the policy');
     // The trigger is the next release's: the one in use checks out.
     const trigger = tag === 'v0.2.0' ? (this.gh.trigger ?? 'push') : 'push';
-    return JSON.stringify([{ verificationResult: { signature: { certificate: { buildTrigger: trigger, buildConfigURI: `https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/${tag}` } } } }]);
+    const certificate = { buildTrigger: trigger, buildConfigURI: `https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/${tag}`, sourceRepositoryIdentifier: this.gh.repoId?.tag === tag ? this.gh.repoId.id : PROJECT_REPOSITORY_ID };
+    return JSON.stringify([{ verificationResult: { signature: { certificate } } }]);
   };
 
   /** The bridge, as main.ts makes it, with the cloud backend made here so its waits are short; `fromEnv` makes it from the environment instead. */
@@ -1046,6 +1049,47 @@ describe('the bridge that comes up on the release', () => {
     world.live = [];
     await until(() => world.events.length === 2);
     expect(world.events).toEqual(['POST hostd', 'PATCH openadlc-bridge']);
+  });
+});
+
+describe('the repository’s id', () => {
+  it('is read from the module, digits or nothing', () => {
+    expect(cloudInstallFrom(world.env)!.install.repoId).toBeNull();
+    expect(cloudInstallFrom({ ...world.env, OPENADLC_RELEASE_REPO_ID: '4242' })!.install.repoId).toBe('4242');
+    expect(cloudInstallFrom({ ...world.env, OPENADLC_RELEASE_REPO_ID: 'acme/fork' })!.install.repoId).toBeNull();
+  });
+
+  it('is pinned on the image the bridge runs: one made in another repository id is not the release in use', async () => {
+    world.gh.repoId = { tag: 'v0.1.0', id: '999001' };
+    const view = await world.updater().view();
+    expect(view.inUse).toBeNull();
+    expect(view.reason).toMatch(/made in repository id 999001, and 620legal\/OpenADLC is expected to be repository id 1408842359/);
+  });
+
+  it('is pinned on every image a run checks, and nothing rolls for one made in another repository id', async () => {
+    world.gh.repoId = { tag: 'v0.2.0', id: '999001' };
+    const update = world.updater();
+    await update.start({ trigger: 'console', actor: 'jane@example.com' });
+    await until(() => world.last() !== null);
+    expect(world.last()).toMatchObject({ state: 'failed', step: 'images', tag: 'v0.2.0' });
+    expect(world.last()?.reason).toMatch(/made in repository id 999001, and 620legal\/OpenADLC is expected to be repository id 1408842359/);
+    expect(world.events).toEqual([]);
+    expect((await update.view()).repositoryId).toMatchObject({ id: PROJECT_REPOSITORY_ID, source: 'project' });
+  });
+
+  it('refuses a namesake GitHub answers under the name, naming both ids', async () => {
+    world.github = { name: REPO, id: 999_001 };
+    const view = await world.updater().view();
+    expect(view.inUse).toBeNull();
+    expect(view.reason).toMatch(/GitHub answers 620legal\/OpenADLC with repository id 999001, and 620legal\/OpenADLC is expected to be repository id 1408842359/);
+  });
+
+  it('says a moved repository moved, and is not followed: the module and the host name it', async () => {
+    world.github = { name: 'acme/OpenADLC', id: Number(PROJECT_REPOSITORY_ID) };
+    const view = await world.updater().view();
+    expect(view.inUse).toBeNull();
+    expect(view.reason).toMatch(/620legal\/OpenADLC has moved to acme\/OpenADLC \(the same repository, id 1408842359\): set release_repository to acme\/OpenADLC and release_repository_id to 1408842359, pause work and run openadlc cloud apply \(it resets the host\), then openadlc cloud update --release /);
+    expect(view.repositoryMove).toBeNull();
   });
 });
 

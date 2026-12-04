@@ -14,6 +14,9 @@ import {
   archivePathAllowed,
   attestationCheckArgs,
   attestationRunProblem,
+  attestedRepositoryId,
+  expectedRepositoryId,
+  parseReleaseRepositoryRecord,
   imageAttestationCheckArgs,
   imageAttestationsUrl,
   readReleasePages,
@@ -53,6 +56,7 @@ import {
   type PublishedRelease,
   type SelfUpdateLast,
 } from './self-update.js';
+import { PROJECT_REPOSITORY_ID } from './project.js';
 
 /**
  * The contract between release.yml and self-update, as
@@ -390,32 +394,86 @@ describe('a pid file a reboot left', () => {
 describe('the run the attestation came from', () => {
   const certificate = (fields: Record<string, unknown>) => JSON.stringify([{ verificationResult: { signature: { certificate: fields } } }]);
   const caller = 'https://github.com/620legal/OpenADLC/.github/workflows/release.yml@refs/tags/v0.2.0';
+  const pinned = { id: PROJECT_REPOSITORY_ID, source: 'project' as const };
+  const input = { repo: '620legal/OpenADLC', tag: 'v0.2.0', repositoryId: pinned };
+  const good = { buildTrigger: 'push', buildConfigURI: caller, sourceRepositoryIdentifier: PROJECT_REPOSITORY_ID };
 
-  it('is the push of the tag, started by release.yml at it', () => {
-    expect(attestationRunProblem(certificate({ buildTrigger: 'push', buildConfigURI: caller }), { repo: '620legal/OpenADLC', tag: 'v0.2.0' })).toBeNull();
+  it('is the push of the tag, started by release.yml at it, in the repository expected by its id', () => {
+    expect(attestationRunProblem(certificate(good), input)).toBeNull();
   });
 
   it.each([
-    ['started by hand', { buildTrigger: 'workflow_dispatch', buildConfigURI: caller }, /started by workflow_dispatch/],
-    ['started by another workflow', { buildTrigger: 'push', buildConfigURI: caller.replace('release.yml', 'other.yml') }, /other\.yml/],
-    ['for another tag', { buildTrigger: 'push', buildConfigURI: caller.replace('v0.2.0', 'v0.1.0') }, /refs\/tags\/v0\.1\.0, not of/],
+    ['started by hand', { ...good, buildTrigger: 'workflow_dispatch' }, /started by workflow_dispatch/],
+    ['started by another workflow', { ...good, buildConfigURI: caller.replace('release.yml', 'other.yml') }, /other\.yml/],
+    ['for another tag', { ...good, buildConfigURI: caller.replace('v0.2.0', 'v0.1.0') }, /refs\/tags\/v0\.1\.0, not of/],
   ])('is refused when %s', (_what, fields, reason) => {
-    expect(attestationRunProblem(certificate(fields), { repo: '620legal/OpenADLC', tag: 'v0.2.0' })).toMatch(reason);
+    expect(attestationRunProblem(certificate(fields), input)).toMatch(reason);
+  });
+
+  it('is refused for a namesake: the right name, made in another repository id, naming both ids', () => {
+    const problem = attestationRunProblem(certificate({ ...good, sourceRepositoryIdentifier: '987654321' }), input);
+    expect(problem).toBe(
+      "the attestation was made in repository id 987654321, and 620legal/OpenADLC is expected to be repository id 1408842359 (OpenADLC's own repository id, pinned in its code): a repository that took the name is not the one this install updates from",
+    );
+  });
+
+  it('is refused when the certificate names no repository id, or one entry of several names another', () => {
+    const { sourceRepositoryIdentifier: _, ...none } = good;
+    expect(attestationRunProblem(certificate(none), input)).toMatch(/^the attestation names no repository id, and 620legal\/OpenADLC is expected to be repository id 1408842359/);
+    const two = JSON.stringify([good, { ...good, sourceRepositoryIdentifier: '2' }].map((fields) => ({ verificationResult: { signature: { certificate: fields } } })));
+    expect(attestationRunProblem(two, input)).toMatch(/made in repository id 2, and/);
+    // A number where gh prints a string is not the id it pins.
+    expect(attestationRunProblem(certificate({ ...good, sourceRepositoryIdentifier: Number(PROJECT_REPOSITORY_ID) }), input)).not.toBeNull();
   });
 
   it.each([
     ['an entry with no certificate', [{ verificationResult: { signature: {} } }]],
     ['an entry with no verification result', [{ attestation: {} }]],
-    ['the fields nested somewhere else', [{ verificationResult: { certificate: { buildTrigger: 'push', buildConfigURI: caller } } }]],
-    ['one good entry and one without them', [{ verificationResult: { signature: { certificate: { buildTrigger: 'push', buildConfigURI: caller } } } }, {}]],
-    ['something that is not a list', { verificationResult: { signature: { certificate: { buildTrigger: 'push', buildConfigURI: caller } } } }],
+    ['the fields nested somewhere else', [{ verificationResult: { certificate: good } }]],
+    ['one good entry and one without them', [{ verificationResult: { signature: { certificate: good } } }, {}]],
+    ['something that is not a list', { verificationResult: { signature: { certificate: good } } }],
   ])('fails closed on %s', (_what, output) => {
-    expect(attestationRunProblem(JSON.stringify(output), { repo: '620legal/OpenADLC', tag: 'v0.2.0' })).not.toBeNull();
+    expect(attestationRunProblem(JSON.stringify(output), input)).not.toBeNull();
   });
 
   it('is refused when gh says nothing it verified', () => {
-    expect(attestationRunProblem('[]', { repo: 'a/b', tag: 'v0.2.0' })).toMatch(/verified no attestation/);
-    expect(attestationRunProblem('not json', { repo: 'a/b', tag: 'v0.2.0' })).toMatch(/did not print/);
+    expect(attestationRunProblem('[]', { ...input, repo: 'a/b' })).toMatch(/verified no attestation/);
+    expect(attestationRunProblem('not json', { ...input, repo: 'a/b' })).toMatch(/did not print/);
+  });
+});
+
+describe('the repository id a release must come from', () => {
+  const record = (configured: string, id = '555') => ({ configured, id, name: 'Acme/Fork', tag: 'v0.2.0', recordedAt: '2026-12-01T00:00:00Z' });
+
+  it('is OpenADLC’s constant for its own repository, in any case, before anything else', () => {
+    for (const configured of ['620legal/OpenADLC', '620LEGAL/openadlc']) {
+      expect(expectedRepositoryId({ configured, moduleId: '42', recorded: record(configured.toLowerCase()) })).toEqual({ id: PROJECT_REPOSITORY_ID, source: 'project' });
+    }
+  });
+
+  it('is then the cloud module’s id, then the install’s record for the configured name, and otherwise none', () => {
+    expect(expectedRepositoryId({ configured: 'Acme/Fork', moduleId: '42', recorded: record('acme/fork') })).toEqual({ id: '42', source: 'module' });
+    expect(expectedRepositoryId({ configured: 'Acme/Fork', moduleId: '', recorded: record('acme/fork') })).toEqual({ id: '555', source: 'recorded' });
+    expect(expectedRepositoryId({ configured: 'Acme/Fork', moduleId: 'not-digits', recorded: null })).toBeNull();
+    // A record made for another configured name, before someone re-pointed the install, does not count.
+    expect(expectedRepositoryId({ configured: 'Acme/Fork', recorded: record('other/fork') })).toBeNull();
+  });
+
+  it('is kept as a record only in its own shape', () => {
+    expect(parseReleaseRepositoryRecord(JSON.stringify(record('acme/fork')))).toEqual(record('acme/fork'));
+    expect(parseReleaseRepositoryRecord(JSON.stringify({ ...record('acme/fork'), id: '01' }))).toBeNull();
+    expect(parseReleaseRepositoryRecord(JSON.stringify({ ...record('acme/fork'), tag: '' }))).toBeNull();
+    expect(parseReleaseRepositoryRecord('nope')).toBeNull();
+    expect(parseReleaseRepositoryRecord(undefined)).toBeNull();
+  });
+
+  it('is read from what gh verified only when every entry names the same one', () => {
+    const output = (...ids: unknown[]) => JSON.stringify(ids.map((id) => ({ verificationResult: { signature: { certificate: id === undefined ? {} : { sourceRepositoryIdentifier: id } } } })));
+    expect(attestedRepositoryId(output('77', '77'))).toBe('77');
+    expect(attestedRepositoryId(output('77', '78'))).toBeNull();
+    expect(attestedRepositoryId(output('77', undefined))).toBeNull();
+    expect(attestedRepositoryId(output(77))).toBeNull();
+    expect(attestedRepositoryId('[]')).toBeNull();
   });
 });
 

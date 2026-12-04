@@ -1069,6 +1069,13 @@ resource "google_cloud_run_v2_service" "bridge" {
         value = var.release_repository
       }
 
+      # The id a release's attestation must name (docs/adr/0103); empty, and
+      # the bridge holds releases to the id it recorded.
+      env {
+        name  = "OPENADLC_RELEASE_REPO_ID"
+        value = var.release_repository_id
+      }
+
       env {
         name  = "OPENADLC_SELF_UPDATE"
         value = var.self_update ? "on" : "off"

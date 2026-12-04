@@ -3956,6 +3956,30 @@ the releases leaves the last look as it was. While a run goes, the row says
 CLI where the bridge runs whose `gh attestation verify` has the flags
 [Checking a release](#checking-a-release) uses; without one the row says so.
 
+**The repository's id.** A release is taken only when its attestation was made
+in the repository the install expects by its numeric id, not only by its name,
+so a repository that later takes a freed name is refused
+([security](security.md#releases),
+[ADR 0103](adr/0103-a-release-is-pinned-to-its-repositorys-id.md)). For
+OpenADLC's own repository the id is pinned in the code. For another (a fork
+that publishes its own releases), the first update records the id GitHub
+answers for `origin`'s name, once the release's certificate names the same
+one, and every later release must come from it; the row says which id it is
+pinned to, and the audit log has `openadlc.release_repository_recorded`. A
+backup carries the record. Pointing `origin` at another repository on purpose
+starts a fresh first use. A refusal names the id it expected and the id it
+found.
+
+**A repository that moved.** When GitHub answers `origin`'s name under
+another name with the same id (renamed, or transferred to another owner), the
+update takes the releases from the new name, and the row says so with the
+command that points the checkout there:
+`git -C <checkout> remote set-url origin https://github.com/<new owner>/<name>.git`.
+Another id under the old name is never a move: it is refused, and `origin`
+should not be re-pointed at it. A release signed before the move names the
+old repository, so it fails the name check against the new one; the first
+release cut after the move is the next one taken.
+
 A run has three phases.
 
 1. **Prepare, at once, while tasks run.** It fetches `main` and the release's
@@ -4142,6 +4166,22 @@ with new work held, the audit entries, the card in Needs you), except here:
   before, with how to put it back. A bridge that restarts partway through a
   roll waits for the tasks again and goes on from the part it had reached,
   rolling none twice.
+- **The repository's id.** Each image's attestation must name the repository
+  id the install expects, as the archive's must above: OpenADLC's own,
+  pinned in the code; else the module's `release_repository_id`
+  (`OPENADLC_RELEASE_REPO_ID`); else the id the bridge recorded from the
+  release it runs, the first time it checked it. `openadlc cloud configure`
+  and `openadlc cloud update` read `release_repository_id` from the settings,
+  refuse one that is not digits, and on a first use write it there from
+  GitHub's answer for `release_repository`, once the release's attestations
+  name the same id; `openadlc cloud apply` then gives it to the bridge. A
+  repository that has moved (GitHub answers `release_repository` under
+  another name, with the same id) is not followed here, since the module and
+  the host's mirror path name it: the row says it moved, and to set
+  `release_repository` to the new name and `release_repository_id` to the
+  id, pause work, run `openadlc cloud apply`, which resets the host, and then
+  `openadlc cloud update --release <tag>` onto the first release cut after
+  the move ([runbook](runbooks/cloud-update-stopped.md)).
 - **The bots' image is not a release's.** It holds Claude Code, which a release
   may not redistribute, so the host builds its own and the weekly
   [engine update](#engine-updates) keeps it current, as on any install; the row

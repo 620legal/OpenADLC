@@ -1265,6 +1265,7 @@ describe('what the bridge is told about the install it updates', () => {
     expect(envValue(bridge, 'OPENADLC_CLOUD_CONSOLE_SERVICE')).toBe('local.console_service');
     expect(envValue(bridge, 'OPENADLC_RELEASE_MIRROR')).toBe('local.release_mirror');
     expect(envValue(bridge, 'OPENADLC_RELEASE_REPO')).toBe('var.release_repository');
+    expect(envValue(bridge, 'OPENADLC_RELEASE_REPO_ID')).toBe('var.release_repository_id');
     expect(envValue(bridge, 'OPENADLC_SELF_UPDATE')).toBe('var.self_update ? "on" : "off"');
     // The names it is told are the names the services have.
     expect(bridge).toMatch(/^\s*name\s*=\s*local\.bridge_service$/m);
@@ -1282,6 +1283,13 @@ describe('what the bridge is told about the install it updates', () => {
     const repo = /variable "release_repository" \{[\s\S]*?\n\}/.exec(variablesTf)?.[0] ?? '';
     expect(/default\s*=\s*"([^"]*)"/.exec(repo)?.[1]).toBe(PROJECT_REPOSITORY);
     expect(repo).toContain('validation {');
+    // The id a release's attestation must name: digits or empty, as the bridge
+    // reads OPENADLC_RELEASE_REPO_ID, and empty by default, so a module applied
+    // without it leaves the bridge on its own record.
+    const id = /variable "release_repository_id" \{[\s\S]*?\n\}/.exec(variablesTf)?.[0] ?? '';
+    expect(id).toMatch(/type\s*=\s*string/);
+    expect(/default\s*=\s*"([^"]*)"/.exec(id)?.[1]).toBe('');
+    expect(id).toContain('condition     = can(regex("^[0-9]*$", var.release_repository_id))');
     const update = /variable "self_update" \{[\s\S]*?\n\}/.exec(variablesTf)?.[0] ?? '';
     expect(update).toMatch(/type\s*=\s*bool/);
     expect(update).toMatch(/default\s*=\s*true/);

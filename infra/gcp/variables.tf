@@ -148,6 +148,17 @@ variable "release_repository" {
   }
 }
 
+variable "release_repository_id" {
+  description = "release_repository's numeric id (gh api repos/<owner>/<name> --jq .id), which every release's attestation must name, so a repository that later takes a freed name is not taken for it. openadlc cloud configure and update write it from the first release they check; empty, and the bridge holds releases to the id it recorded itself. Not read for OpenADLC's own repository, whose id is pinned in the code."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^[0-9]*$", var.release_repository_id))
+    error_message = "release_repository_id is the repository's numeric id, or empty."
+  }
+}
+
 variable "self_update" {
   description = "Let the running bridge update the install onto the next release itself, from Settings → System, on a schedule or with Update now. For that the bridge's account gets updating the two Cloud Run services (a role of the module's own, which cannot create or delete one), acting as their two service accounts, and read on the mirror, each on that resource alone. False takes those away, and the System row says to run `openadlc cloud update` from a machine with this install's settings instead. Reading the two services stays either way, so the row still shows the release in use."
   type        = bool

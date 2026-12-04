@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { PROJECT_URL } from './project.js';
+import { PROJECT_REPOSITORY_ID, PROJECT_URL } from './project.js';
 
 describe('where OpenADLC lives', () => {
   it('is the same in the code and in package.json', () => {
@@ -12,5 +12,10 @@ describe('where OpenADLC lives', () => {
     expect(root.repository.url).toBe(`${PROJECT_URL}.git`);
     expect(root.homepage).toBe(`${PROJECT_URL}#readme`);
     expect(root.bugs.url).toBe(`${PROJECT_URL}/issues`);
+  });
+
+  it('is pinned to its repository id, which a namesake at a freed name cannot have', () => {
+    // 620legal/OpenADLC's id, as GitHub answers it and a release certificate carries it.
+    expect(PROJECT_REPOSITORY_ID).toBe('1408842359');
   });
 });
