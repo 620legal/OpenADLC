@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { PROJECT_REPOSITORY, PROJECT_REPOSITORY_ID } from './project.js';
 import { redactSecrets } from './redact.js';
 
 /**
@@ -542,6 +543,8 @@ export interface SelfUpdateLast {
   step?: string;
   /** For a failed restart that put the install back, the commit it is on. */
   restoredTo?: string;
+  /** The checkout's origin names a repository that has moved, and the run took the release from where it is now. */
+  repositoryMove?: RepositoryMove;
   startedAt: string;
   finishedAt: string;
 }
@@ -703,9 +706,31 @@ export function safeWords(text: string): string {
  * repository's release.yml at it. The identity flags already pin the signer
  * to release-build.yml at main and the source to the tag; this is the caller,
  * which only reads Fulcio's own certificate fields (`buildTrigger`,
- * `buildConfigURI`), not anything the workflow wrote. Null when it holds.
+ * `buildConfigURI`), not anything the workflow wrote. And the repository the
+ * run was in is the one expected by its id (`sourceRepositoryIdentifier`),
+ * not only by its name: a namesake that took a freed name passes every name
+ * check. Null when it all holds.
  */
-export function attestationRunProblem(output: string, input: { repo: string; tag: string }): string | null {
+export function attestationRunProblem(output: string, input: { repo: string; tag: string; repositoryId: ExpectedRepositoryId }): string | null {
+  const certificates = verifiedCertificates(output);
+  if (typeof certificates === 'string') return certificates;
+  const caller = `https://github.com/${input.repo}/${RELEASE_WORKFLOW}@refs/tags/${input.tag}`;
+  for (const certificate of certificates) {
+    if (certificate.buildTrigger !== 'push') return `the attestation was made by a run started by ${String(certificate.buildTrigger ?? 'nothing it names')}, not by the push of ${input.tag}`;
+    if (certificate.buildConfigURI !== caller) return `the attestation was made by a run of ${String(certificate.buildConfigURI ?? 'a workflow it does not name')}, not of ${caller}`;
+    // gh's `--repo` and `--cert-identity` compare names only, and gh has no
+    // flag for the id: with `--bundle`, its help says, it "cannot detect
+    // whether the repository or owner has since been renamed, or whether a
+    // different repository or owner now uses that name". The id is Fulcio's
+    // own extension of the certificate gh verified.
+    const found = certificate.sourceRepositoryIdentifier;
+    if (found !== input.repositoryId.id) return repositoryIdRefusal(input.repo, input.repositoryId, typeof found === 'string' && found ? found : null);
+  }
+  return null;
+}
+
+/** Each verified entry's certificate, as gh's `--format json` prints it, or why there are none. */
+function verifiedCertificates(output: string): Record<string, unknown>[] | string {
   let verified: unknown;
   try {
     verified = JSON.parse(output);
@@ -713,13 +738,109 @@ export function attestationRunProblem(output: string, input: { repo: string; tag
     return 'gh attestation verify did not print the attestations it verified';
   }
   if (!Array.isArray(verified) || verified.length === 0) return 'gh attestation verify verified no attestation';
-  const caller = `https://github.com/${input.repo}/${RELEASE_WORKFLOW}@refs/tags/${input.tag}`;
-  for (const entry of verified as { verificationResult?: { signature?: { certificate?: Record<string, unknown> } } }[]) {
-    const certificate = entry?.verificationResult?.signature?.certificate ?? {};
-    if (certificate.buildTrigger !== 'push') return `the attestation was made by a run started by ${String(certificate.buildTrigger ?? 'nothing it names')}, not by the push of ${input.tag}`;
-    if (certificate.buildConfigURI !== caller) return `the attestation was made by a run of ${String(certificate.buildConfigURI ?? 'a workflow it does not name')}, not of ${caller}`;
+  return (verified as { verificationResult?: { signature?: { certificate?: Record<string, unknown> } } }[]).map((entry) => entry?.verificationResult?.signature?.certificate ?? {});
+}
+
+// ------------------------------------------------------------------ the repository's id
+
+/** A GitHub repository id as the certificate carries it: decimal digits, no leading zero. */
+export const REPOSITORY_ID = /^[1-9][0-9]{0,19}$/;
+
+/**
+ * Where the id a release must come from was taken from: OpenADLC's own
+ * constant, the cloud module's `release_repository_id`, the install's record
+ * of the release it took, or, with none of those, GitHub's answer for the
+ * name on this first use, checked against the certificate and then recorded.
+ */
+export type RepositoryIdSource = 'project' | 'module' | 'recorded' | 'first-use';
+
+export interface ExpectedRepositoryId {
+  id: string;
+  source: RepositoryIdSource;
+}
+
+/** What the bridge keeps in `selfUpdateRepository`: the id it recorded for the name it was configured with. */
+export interface ReleaseRepositoryRecord {
+  /** The configured name, in lower case: the checkout's origin, or `OPENADLC_RELEASE_REPO`. */
+  configured: string;
+  id: string;
+  /** The name GitHub gave the repository when the id was recorded. */
+  name: string;
+  /** The release whose attestation named the id. */
+  tag: string;
+  recordedAt: string;
+}
+
+/** `selfUpdateRepository`, or null for anything else. */
+export function parseReleaseRepositoryRecord(raw: string | null | undefined): ReleaseRepositoryRecord | null {
+  if (!raw) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
   }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  for (const key of ['configured', 'id', 'name', 'tag', 'recordedAt']) if (typeof record[key] !== 'string' || !record[key]) return null;
+  if (!REPOSITORY_ID.test(record.id as string)) return null;
+  return { configured: record.configured as string, id: record.id as string, name: record.name as string, tag: record.tag as string, recordedAt: record.recordedAt as string };
+}
+
+/**
+ * The repository id a release of `configured` must have been made in, first
+ * match wins: OpenADLC's own constant for PROJECT_REPOSITORY, the cloud
+ * module's id, the install's record for this configured name. Null when none
+ * applies, the first use. A lookup of the name never supplies it: whoever
+ * takes a freed name controls GitHub's answer for it, and only someone with
+ * the host changes the configured name, so a record made for another one
+ * does not count.
+ */
+export function expectedRepositoryId(input: { configured: string; moduleId?: string | null; recorded?: ReleaseRepositoryRecord | null }): ExpectedRepositoryId | null {
+  const configured = input.configured.toLowerCase();
+  if (configured === PROJECT_REPOSITORY.toLowerCase()) return { id: PROJECT_REPOSITORY_ID, source: 'project' };
+  if (input.moduleId && REPOSITORY_ID.test(input.moduleId)) return { id: input.moduleId, source: 'module' };
+  if (input.recorded && input.recorded.configured === configured) return { id: input.recorded.id, source: 'recorded' };
   return null;
+}
+
+/** Where an expected id came from, as a refusal and the row say it. */
+export function repositoryIdSourceWords(source: RepositoryIdSource): string {
+  switch (source) {
+    case 'project':
+      return "OpenADLC's own repository id, pinned in its code";
+    case 'module':
+      return "the cloud module's release_repository_id";
+    case 'recorded':
+      return 'as this install recorded it from a release it took';
+    case 'first-use':
+      return 'as GitHub answers for the name now, on the first update that records it';
+  }
+}
+
+/** A release, or GitHub's answer for the name, from another repository than the one expected, naming both ids. */
+export function repositoryIdRefusal(repo: string, expected: ExpectedRepositoryId, found: string | null): string {
+  const made = found ? `the attestation was made in repository id ${found}` : 'the attestation names no repository id';
+  return `${made}, and ${repo} is expected to be repository id ${expected.id} (${repositoryIdSourceWords(expected.source)}): a repository that took the name is not the one this install updates from`;
+}
+
+/**
+ * The one repository id every verified entry's certificate names, or null
+ * when one names none or they disagree.
+ */
+export function attestedRepositoryId(output: string): string | null {
+  const certificates = verifiedCertificates(output);
+  if (typeof certificates === 'string') return null;
+  const ids = new Set(certificates.map((certificate) => certificate.sourceRepositoryIdentifier));
+  const [only] = [...ids];
+  return ids.size === 1 && typeof only === 'string' && REPOSITORY_ID.test(only) ? only : null;
+}
+
+/** A repository that GitHub answers for its old name under another, with the same id: moved, by a rename or a transfer. */
+export interface RepositoryMove {
+  from: string;
+  to: string;
+  id: string;
 }
 
 // ------------------------------------------------------------------ writing what must survive

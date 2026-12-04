@@ -89,6 +89,15 @@ export interface SelfUpdateView {
    * bridge from before says none.
    */
   movedTags?: string[];
+  /**
+   * The repository id a release's attestation must name, and where it was
+   * taken from; for one the install recorded, the release it was recorded
+   * from. Null before the first update records one; a bridge from before
+   * says nothing.
+   */
+  repositoryId?: { id: string; source: 'project' | 'module' | 'recorded' | 'first-use'; tag?: string; recordedAt?: string } | null;
+  /** The checkout's origin names a repository that moved, with the same id: where it is now, and the checkout to re-point. */
+  repositoryMove?: { from: string; to: string; id: string; checkout: string } | null;
 }
 
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] as const;
@@ -220,6 +229,36 @@ export function deploySentence(view: SelfUpdateView): string {
   return `Every release tagged${where} is deployed here at the next scheduled run, without anyone pressing anything.`;
 }
 
+/**
+ * Which repository releases are held to by its id, which a namesake that
+ * takes a freed name does not have; null before the first update records one.
+ */
+export function repositoryIdText(view: SelfUpdateView): string | null {
+  const pin = view.repositoryId;
+  if (!pin) return null;
+  const name = view.repository ?? 'the repository';
+  switch (pin.source) {
+    case 'recorded':
+      return `Recorded ${name} as repository id ${pin.id}${pin.tag ? ` from ${pin.tag}` : ''}; later releases must come from that repository.`;
+    case 'project':
+      return `Pinned to repository id ${pin.id}, OpenADLC's own: a release made in any other repository is refused, whatever its name.`;
+    case 'module':
+      return `Pinned to repository id ${pin.id}, the cloud module's release_repository_id: a release made in any other repository is refused, whatever its name.`;
+    case 'first-use':
+      return `Releases of ${name} are held to repository id ${pin.id}, as GitHub answers for it now, until the first update records it.`;
+  }
+}
+
+/** A moved repository, said with the command that points the checkout at where it is now. */
+export function repositoryMoveText(view: SelfUpdateView): { text: string; command: string } | null {
+  const move = view.repositoryMove;
+  if (!move) return null;
+  return {
+    text: `${move.from} has moved to ${move.to} (the same repository, id ${move.id}). Releases are taken from ${move.to}. Point this checkout at it:`,
+    command: `git -C ${move.checkout} remote set-url origin https://github.com/${move.to}.git`,
+  };
+}
+
 /** On a cloud install, what a release does not carry: the bots' image, which holds Claude Code. */
 export const CLOUD_BOT_IMAGE =
   "The bots' image is not part of a release: it holds Claude Code, which a release may not redistribute, so it is built on the host. The engine updates below keep it current, and rebuild it with the same versions when a release changes its recipe.";
@@ -251,6 +290,8 @@ export function SelfUpdateRow({
 }) {
   const sentence = selfUpdateSentence(view);
   const refusal = updateNowRefusal(view);
+  const pinned = repositoryIdText(view);
+  const moved = repositoryMoveText(view);
   const scheduled = view.schedule.mode === 'schedule';
   const times = TIMES.includes(view.schedule.time) ? TIMES : [...TIMES, view.schedule.time].sort();
   const select = 'rounded-md border border-edge-strong bg-panel px-2 py-1 text-[12px] text-body disabled:opacity-50';
@@ -332,6 +373,12 @@ export function SelfUpdateRow({
         </div>
       ) : null}
       <p className="text-[11.5px] leading-relaxed text-muted">{deploySentence(view)}</p>
+      {pinned && <p className="text-[11.5px] leading-relaxed text-dim">{pinned}</p>}
+      {moved && (
+        <p className="text-[11.5px] leading-relaxed text-attention">
+          {moved.text} <code className="font-mono text-[11px]">{moved.command}</code>
+        </p>
+      )}
       {view.backend === 'cloud' && <p className="text-[11.5px] leading-relaxed text-muted">{CLOUD_BOT_IMAGE}</p>}
       {!view.applicable && !view.running && <p className="text-[11.5px] leading-relaxed text-muted">{view.reason}</p>}
       {(view.movedTags ?? []).map((words) => (

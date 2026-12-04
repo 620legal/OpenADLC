@@ -2014,6 +2014,44 @@ an archive signed by any other workflow, any other ref of this one, or another
 repository. It does not prove the checks above ran as written, except in that
 `main`'s version of the file is the one that signed.
 
+**Which repository, by its id.** Every flag of the check names the
+repository by its name, and a name is freed by a rename or a transfer and
+can then be taken by anyone: a namesake at the old name could cut a release
+whose certificate passes every name check. `gh attestation verify --bundle`
+cannot tell, as its own help says, and has no flag for the id. So an install
+also reads back the certificate's Source Repository Identifier (Fulcio's
+extension, `sourceRepositoryIdentifier` in gh's `--format json`) and takes a
+release only when every attestation names the repository id it expects,
+refusing with both ids named otherwise (`attestationRunProblem`,
+docs/adr/0103-a-release-is-pinned-to-its-repositorys-id.md). The id it
+expects never comes from looking the name up, whose answer the name's holder
+controls; first match wins:
+
+1. For OpenADLC's own repository, the constant `PROJECT_REPOSITORY_ID`
+   (`packages/shared/src/project.ts`).
+2. On a cloud install, the module's `release_repository_id`, which
+   `openadlc cloud configure` and `update` write from the first release they
+   check.
+3. The id the bridge recorded (`selfUpdateRepository`) for the repository it
+   is configured with, the checkout's `origin` or the module's
+   `release_repository`. A record made for another name does not count: only
+   someone with the host changes that name, and doing so on purpose starts a
+   fresh first use rather than a refusal nobody can clear.
+4. None of those: trust on first use. The release is checked by name as
+   before, and its certificate must name the id GitHub answers for the name
+   now; that id is recorded, with the audit row
+   `openadlc.release_repository_recorded`, and holds every later release. A
+   name taken by someone else before that first update is the window this
+   leaves open, which the record then closes.
+
+GitHub's answer for the name is only compared with the id expected. Another
+id under the name is refused before anything is downloaded; the same id under
+another name is the repository having moved, which a checkout follows (it
+takes releases from the new name, and the row says to point `origin` there)
+and a cloud install reports, since its module and its host name the
+repository. The owner's id is not pinned: a transfer changes it, and would
+refuse every release after one.
+
 What it does not prove is that the code is safe. It proves where the bytes
 came from, so it is worth what `main` is worth: the reviews a change had, and
 GitHub's `ci` on it. A dependency that does something its version should not
@@ -2046,7 +2084,8 @@ step that fails, with the install as it was:
    attestation verify` must pass with the exact flags of
    [Checking a release](self-hosting.md#checking-a-release): signed by
    `release-build.yml@refs/heads/main`, for that tag and that commit, with no
-   GitHub credential in its environment. Until both pass, nothing reads the
+   GitHub credential in its environment; and the certificate must name the
+   repository id the install expects (above). Until both pass, nothing reads the
    archive. A commit id GitHub's API answers is checked to be one before git is
    given it.
 4. The archive is then read by the bridge's own reader

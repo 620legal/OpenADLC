@@ -7,6 +7,7 @@ import { openadlcHome } from '@openadlc/github';
 import {
   attestationRunProblem,
   compareVersions,
+  expectedRepositoryId,
   imageAttestationCheckArgs,
   imageAttestationsUrl,
   isCommitId,
@@ -19,6 +20,7 @@ import {
   RELEASE_IMAGE_DIGESTS,
   RELEASE_IMAGE_REGISTRY,
   RELEASE_IMAGES,
+  REPOSITORY_ID,
   recordedImageDigests,
   recordsImageDigests,
   releaseAssetUrl,
@@ -28,6 +30,7 @@ import {
   safeWords,
   takeableReleases,
   untakeableReason,
+  type ExpectedRepositoryId,
   type MovedImageTag,
   type PublishedRelease,
   type ReleaseImage,
@@ -1148,8 +1151,8 @@ async function attestationBundles(repo: string, image: ReleaseImage, digest: str
  * (`imageAttestationCheckArgs`, the archive's signer, source and runner)
  * against the API's bundles, then what it verified read back, as the bridge
  * reads the archive's: the run behind it was the push of this tag, started by
- * this repository's release.yml. The bundles sit in a directory of their own,
- * removed after.
+ * this repository's release.yml, in the repository `repositoryId` names. The
+ * bundles sit in a directory of their own, removed after.
  */
 async function attestationProblem(
   repo: string,
@@ -1158,6 +1161,7 @@ async function attestationProblem(
   commit: string,
   digest: string,
   runners: ReleaseRunners,
+  repositoryId: ExpectedRepositoryId,
 ): Promise<string | null> {
   const lines = await attestationBundles(repo, image, digest, runners.get);
   const dir = mkdtempSync(join(tmpdir(), 'openadlc-attestations-'));
@@ -1167,10 +1171,46 @@ async function attestationProblem(
     const answer = await runners.verify([...imageAttestationCheckArgs({ repo, image, digest, tag, commit, bundle }), '--format', 'json']);
     if (answer.code === 127) return GH_MISSING;
     if (answer.code !== 0) return `gh attestation verify refused ${releaseImageName(repo, image)}@${digest}: ${said(answer)}`;
-    return attestationRunProblem(answer.stdout, { repo, tag });
+    return attestationRunProblem(answer.stdout, { repo, tag, repositoryId });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * The repository id a release of `repo` must have been made in, the way the
+ * bridge resolves it (`expectedRepositoryId`): OpenADLC's own constant for
+ * its repository, else the settings' `release_repository_id`. With neither,
+ * the first use: GitHub's id for the name, as `gh api` answers it, which the
+ * release's certificate must then name too, and which the caller writes into
+ * the settings as `release_repository_id`, so every later release is held to
+ * it (`firstUse`). Throws with what to do when GitHub calls the name
+ * something else (moved, or taken): without an id nothing tells the two apart.
+ */
+export async function releaseRepositoryPin(
+  repo: string,
+  configuredId: string | null,
+  gh: ReleaseRunners['gh'],
+): Promise<{ pin: ExpectedRepositoryId; firstUse: boolean }> {
+  const expected = expectedRepositoryId({ configured: repo, moduleId: configuredId });
+  if (expected) return { pin: expected, firstUse: false };
+  const answer = await gh(['api', `repos/${repo}`]);
+  if (answer.code === 127) throw new Error(GH_MISSING);
+  if (answer.code !== 0) throw new Error(`gh could not read ${repo} (${said(answer)}), whose id its releases are held to; sign in with gh auth login`);
+  let found: { full_name?: unknown; id?: unknown } = {};
+  try {
+    found = JSON.parse(answer.stdout) as typeof found;
+  } catch {
+    // Not an answer: refused below.
+  }
+  if (typeof found.full_name !== 'string' || found.full_name.toLowerCase() !== repo.toLowerCase()) {
+    throw new Error(
+      `the settings' release_repository names ${repo}, which GitHub calls ${String(found.full_name)}, and no release_repository_id says which repository the install takes releases from: set release_repository to where they are, and release_repository_id to its id (gh api repos/<owner>/<name> --jq .id)`,
+    );
+  }
+  const id = numericId(found.id);
+  if (!id || !REPOSITORY_ID.test(id)) throw new Error(`GitHub gave no repository id for ${repo}, so its releases cannot be held to one`);
+  return { pin: { id, source: 'first-use' }, firstUse: true };
 }
 
 /** A release's images as the install pulls them, each checked. */
@@ -1193,8 +1233,11 @@ export async function checkedReleaseImages(
   release: Pick<PublishedRelease, 'tag' | 'assets'>,
   mirror: string,
   runners: ReleaseRunners,
+  repositoryId: ExpectedRepositoryId | null = expectedRepositoryId({ configured: repo }),
 ): Promise<{ ok: true; images: ReleaseImages; moved: MovedImageTag[] } | { ok: false; reason: string }> {
   const tag = release.tag;
+  // With no id to hold it to, a release is not taken: only its name would say whose it is.
+  if (!repositoryId) return { ok: false, reason: `no repository id is known for ${repo} to hold its releases to: set release_repository_id in the settings` };
   try {
     const commit = await releaseCommit(repo, tag, runners.gh);
     let recorded: Record<ReleaseImage, string> | null = null;
@@ -1219,7 +1262,7 @@ export async function checkedReleaseImages(
       } else {
         digest = await releaseDigest(repo, image, tag, runners.get);
       }
-      const problem = await attestationProblem(repo, image, tag, commit, digest, runners).catch((error: unknown) => message(error));
+      const problem = await attestationProblem(repo, image, tag, commit, digest, runners, repositoryId).catch((error: unknown) => message(error));
       if (problem) return { ok: false, reason: `${image}: ${problem}` };
       if (recorded) {
         // Only said: what is taken is the recorded digest, whatever the tag names, or whether it can be read.
@@ -1258,6 +1301,7 @@ export async function newestReleaseImages(
   repo: string,
   mirror: string,
   runners: ReleaseRunners,
+  repositoryId: ExpectedRepositoryId | null = expectedRepositoryId({ configured: repo }),
 ): Promise<{ images: ReleaseImages; passedOver: string[]; moved: MovedImageTag[] } | { images: null; reasons: string[] }> {
   let listed: PublishedRelease[];
   try {
@@ -1268,7 +1312,7 @@ export async function newestReleaseImages(
   const { releases, incomplete, mutable } = takeableReleases(listed);
   const passedOver: string[] = [];
   for (const release of releases.slice(0, CANDIDATES)) {
-    const checked = await checkedReleaseImages(repo, release, mirror, runners);
+    const checked = await checkedReleaseImages(repo, release, mirror, runners, repositoryId);
     if (checked.ok) return { images: checked.images, passedOver, moved: checked.moved };
     passedOver.push(`${release.tag}: ${checked.reason}`);
   }
@@ -1308,9 +1352,9 @@ export function cloudBuildImages(region: string, projectId: string): InstallImag
  * infra/gcp/install.sh builds it under on Cloud Build.
  */
 export async function configuredImages(
-  input: { build: boolean; existing?: Record<string, unknown>; region: string; projectId: string; prefix: string; repo: string },
+  input: { build: boolean; existing?: Record<string, unknown>; region: string; projectId: string; prefix: string; repo: string; repoId?: string | null },
   runners: ReleaseRunners,
-): Promise<{ images: InstallImages; said: string[] } | { images: null; reasons: string[] }> {
+): Promise<{ images: InstallImages; said: string[]; repositoryId?: string } | { images: null; reasons: string[] }> {
   const keptBot = shown(input.existing, 'bot_image');
   const botImage = keptBot ?? cloudBuildImages(input.region, input.projectId).botImage;
   const bot = keptBot ? `the bot image: ${botImage}, the install's own, kept` : `the bot image: ${botImage}, which infra/gcp/install.sh builds on Cloud Build (a release holds none: it has Claude Code in it)`;
@@ -1332,7 +1376,13 @@ export async function configuredImages(
     };
   }
   const mirror = releaseMirror(input.region, input.projectId, input.prefix);
-  const chosen = await newestReleaseImages(input.repo, mirror, runners);
+  let held: Awaited<ReturnType<typeof releaseRepositoryPin>>;
+  try {
+    held = await releaseRepositoryPin(input.repo, input.repoId ?? null, runners.gh);
+  } catch (error) {
+    return { images: null, reasons: [message(error)] };
+  }
+  const chosen = await newestReleaseImages(input.repo, mirror, runners, held.pin);
   if (!chosen.images) return { images: null, reasons: chosen.reasons };
   return {
     images: { bridgeImage: chosen.images.service, hostdImage: chosen.images.service, consoleImage: chosen.images.console, botImage },
@@ -1340,8 +1390,10 @@ export async function configuredImages(
       ...chosen.passedOver.map((reason) => `passed over ${reason}`),
       `images: ${input.repo} ${chosen.images.tag}'s, their attestations checked, by digest through ${mirror}`,
       ...chosen.moved.map((moved) => movedTagWords(input.repo, moved)),
+      ...(held.firstUse ? [`release_repository_id: ${held.pin.id}, the id ${chosen.images.tag}'s attestations name; later releases must come from that repository`] : []),
       bot,
     ],
+    ...(held.firstUse ? { repositoryId: held.pin.id } : {}),
   };
 }
 
@@ -1404,6 +1456,8 @@ export interface UpdateTarget {
   zone: string;
   prefix: string;
   repo: string;
+  /** The settings' `release_repository_id`, which a release's attestation must name; null when they set none. */
+  repoId: string | null;
   mirror: string;
 }
 
@@ -1419,7 +1473,13 @@ export function updateTarget(settings: Record<string, unknown>): UpdateTarget | 
   if (!/^[a-z0-9-]+$/.test(region) || !/^[a-z0-9-]+$/.test(zone)) return `the settings' region and zone (${region}, ${zone}) are not ones Google Cloud has`;
   if (!/^[a-z][a-z0-9-]*$/.test(prefix) || !INSTANCE_NAME.test(`${prefix}-host-1`)) return `the settings' name_prefix (${prefix}) is not one the module's names can have`;
   if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo)) return `the settings' release_repository (${repo}) is not owner/name`;
-  return { projectId, region, zone, prefix, repo, mirror: releaseMirror(region, projectId, prefix) };
+  // Empty is none, as the module's default is; anything else is an id or a refusal.
+  const raw = settings.release_repository_id;
+  const repoId = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw.trim() : raw === undefined || raw === null ? '' : null;
+  if (repoId === null || (repoId !== '' && !REPOSITORY_ID.test(repoId))) {
+    return `the settings' release_repository_id (${JSON.stringify(raw)}) is not a repository's id: it is digits only, as gh api repos/${repo} --jq .id prints it`;
+  }
+  return { projectId, region, zone, prefix, repo, repoId: repoId || null, mirror: releaseMirror(region, projectId, prefix) };
 }
 
 /** One roll of an update: a gcloud command, what to say of it, and the setting it moves. */
@@ -1658,6 +1718,15 @@ export async function updateCommand(settings: Record<string, unknown>, wanted: s
   }
   ui.heading(`Update the install in ${target.projectId} from ${target.repo}'s releases`);
 
+  let held: Awaited<ReturnType<typeof releaseRepositoryPin>>;
+  try {
+    held = await releaseRepositoryPin(target.repo, target.repoId, runners.gh);
+  } catch (error) {
+    ui.fail(message(error));
+    ui.note('nothing was changed');
+    return 1;
+  }
+
   let published: PublishedRelease[];
   let takeable: PublishedRelease[];
   let bridgeImage: string;
@@ -1693,7 +1762,7 @@ export async function updateCommand(settings: Record<string, unknown>, wanted: s
     ui.fail(`${choice.take} is not among the releases read, so nothing was rolled`);
     return 1;
   }
-  const checked = await checkedReleaseImages(target.repo, release, target.mirror, runners);
+  const checked = await checkedReleaseImages(target.repo, release, target.mirror, runners, held.pin);
   if (!checked.ok) {
     ui.fail(`${choice.take}'s images did not check out, so nothing was rolled: ${checked.reason}`);
     if (wanted === undefined) {
@@ -1759,8 +1828,12 @@ export async function updateCommand(settings: Record<string, unknown>, wanted: s
   // What rolled goes back into the settings, so an apply, a service made
   // again or a configure run after this starts from the release in use.
   const next: Record<string, unknown> = { ...settings };
+  // A first use holds every later release to the id this one was made in:
+  // the module hands it to the bridge (OPENADLC_RELEASE_REPO_ID), and the
+  // next update here reads it.
+  if (held.firstUse) next.release_repository_id = held.pin.id;
   const saved = async (): Promise<boolean> => {
-    if (steps.every((step) => next[step.setting] === settings[step.setting])) return true;
+    if (steps.every((step) => next[step.setting] === settings[step.setting]) && next.release_repository_id === settings.release_repository_id) return true;
     if ((await runners.saveSettings(next)) === 0) return true;
     ui.fail('the settings were not saved with the images now in use: run openadlc cloud push once the bucket can be reached');
     return false;
@@ -1985,6 +2058,7 @@ export async function cloud(
           projectId,
           prefix: shown(existing, 'name_prefix') ?? NAME_PREFIX,
           repo: shown(existing, 'release_repository') ?? PROJECT_REPOSITORY,
+          repoId: shown(existing, 'release_repository_id') ?? null,
         },
         releaseRunners(),
       );
@@ -2078,6 +2152,8 @@ export async function cloud(
         config.ports.hostd,
         () => randomBytes(32).toString('hex'),
       );
+      // The id the release's attestations named, which holds every later release to that repository.
+      if (chosenImages.repositoryId) vars.release_repository_id = chosenImages.repositoryId;
       writeCloudFiles(vars, backend);
       ui.ok(`wrote ${tfVarsPath()}`);
       const warning = noAdminWarning(adminEmails, tfVarsPath());

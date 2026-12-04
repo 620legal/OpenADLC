@@ -10,7 +10,11 @@ import {
   checksumOf,
   attestationRunProblem,
   compareVersions,
+  expectedRepositoryId,
   isCommitId,
+  parseReleaseRepositoryRecord,
+  REPOSITORY_ID,
+  repositoryIdSourceWords,
   latestRelease,
   movedTagWords,
   nextRelease,
@@ -32,7 +36,11 @@ import {
   selfUpdateAttention,
   selfUpdatePaths,
   type CheckoutInstall,
+  type ExpectedRepositoryId,
   type MovedImageTag,
+  type ReleaseRepositoryRecord,
+  type RepositoryIdSource,
+  type RepositoryMove,
   type PublishedRelease,
   type SelfUpdateAttention,
   type SelfUpdateLast,
@@ -99,6 +107,7 @@ const KEY = {
   run: 'selfUpdateRun',
   last: 'selfUpdateLast',
   candidate: 'selfUpdateCandidate',
+  repository: 'selfUpdateRepository',
 } as const satisfies Record<string, SettingKey>;
 
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -144,6 +153,8 @@ export interface SelfUpdateCandidate {
    * in use for up to a quarter hour. Absent on one written before it was kept.
    */
   forHead?: string | null;
+  /** The checkout's origin names a repository GitHub answers under another name, with the id expected: it moved. */
+  repositoryMove?: RepositoryMove;
 }
 
 export interface SelfUpdateView {
@@ -172,6 +183,31 @@ export interface SelfUpdateView {
    * what is taken; someone pushed the tag again, and a person should know.
    */
   movedTags: string[];
+  /**
+   * The id a release's attestation must name, and where it was taken from
+   * (`expectedRepositoryId`); for a recorded one, the release it was
+   * recorded from. Null before the first update records one.
+   */
+  repositoryId: { id: string; source: RepositoryIdSource; tag?: string; recordedAt?: string } | null;
+  /**
+   * The checkout's origin names a repository that has moved: GitHub answers
+   * its name under another, with the same id. Releases are taken from where
+   * it is now, and the card says to point origin there.
+   */
+  repositoryMove: (RepositoryMove & { checkout: string }) | null;
+}
+
+/**
+ * The repository a run takes its releases from: by the name GitHub gives it
+ * now, and by the id its releases' attestations must name.
+ */
+interface ReleaseRepository {
+  /** The name as configured: the checkout's origin, or `OPENADLC_RELEASE_REPO`. */
+  configured: string;
+  /** GitHub's name for it now, which the releases are listed, downloaded and checked under. */
+  repo: string;
+  pin: ExpectedRepositoryId;
+  move: RepositoryMove | null;
 }
 
 /** A task that holds a restart: queued or running. */
@@ -273,6 +309,12 @@ function short(sha: string | null | undefined): string {
 export function githubRepositoryOf(remote: string): string | null {
   const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9-]+\/[A-Za-z0-9._-]+?)(?:\.git)?\/?$/.exec(remote.trim());
   return match?.[1] ?? null;
+}
+
+/** A GitHub id from its API's answer, as a decimal string, or null. */
+function numericId(value: unknown): string | null {
+  const text = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : typeof value === 'string' ? value : '';
+  return REPOSITORY_ID.test(text) ? text : null;
 }
 
 /** The environment `gh` checks a release in: no GitHub credential, since `--bundle` needs none. */
@@ -542,16 +584,20 @@ export class SelfUpdate {
           const commit = await this.githubJson<{ sha?: unknown; commit?: { committer?: { date?: unknown } } }>(`/repos/${repo}/commits/${encodeURIComponent(tag)}`);
           // An answer, not a fact: checked before it is kept as the commit in use.
           if (!isCommitId(commit.sha)) throw new Error(`GitHub gave no commit for ${tag}`);
+          // The id the release must come from: on a first use, the release
+          // the install already runs is the one it is recorded from.
+          const source = await this.releaseRepository(repo);
           // The record's word, or for a release from before records the
           // registry's, that this digest is the release's is checked as a
           // release's images are: the release in use decides the next one, and
           // an unchecked lookup would let it skip one.
-          const unchecked = await cloud.checkImage(repo, 'service', digest, tag, commit.sha);
+          const unchecked = await cloud.checkImage(repo, 'service', digest, tag, commit.sha, source.pin);
           if (unchecked) {
             const recorded = read.some((release) => release.tag === tag && recordsImageDigests(release));
             const named = recorded ? `${tag} recorded the bridge's image as its own` : `the registry names the bridge's image ${tag}'s`;
             problem = `${named}, but ${unchecked}, so which release it runs is not known: ${byHand}`;
           } else {
+            await this.recordRepository(source, tag);
             const date = commit.commit?.committer?.date;
             this.cloudKnown = { sha: commit.sha, date: typeof date === 'string' ? date : null, tag };
             this.cloudUnknown = null;
@@ -698,20 +744,68 @@ export class SelfUpdate {
     return nothing(first.state, refused.map((one) => one.reason).join('; '), { tag: first.tag, sha: first.sha, ...(first.step ? { step: first.step } : {}) });
   }
 
-  /** `owner/name` as GitHub spells it, for the one the remote names in any case. */
-  private async canonicalRepository(repo: string): Promise<string> {
-    const answer = await this.githubJson<{ full_name?: unknown }>(`/repos/${repo}`).catch((error: unknown) => {
-      throw new Error(`could not read ${repo} from GitHub: ${message(error)}`);
+  /**
+   * The repository releases are taken from, as GitHub has it now, and the id
+   * their attestations must name. The id is the one this install expects
+   * (`expectedRepositoryId`), never GitHub's answer for the name, which is
+   * only compared with it: whoever takes a freed name controls that answer.
+   * Another id under the name is refused, naming both; the same id under
+   * another name is a move, which a checkout follows and a cloud install,
+   * whose module and host name the repository, reports. With no id expected
+   * yet, the first use: the name must be GitHub's, and the release is held
+   * to the id GitHub answers for it, which is recorded once a release's
+   * attestation names it.
+   */
+  private async releaseRepository(configured: string): Promise<ReleaseRepository> {
+    const recorded = parseReleaseRepositoryRecord((await this.store.all())[KEY.repository]);
+    const expected = expectedRepositoryId({ configured, moduleId: this.cloud?.install.repoId ?? null, recorded });
+    const answer = await this.githubJson<{ full_name?: unknown; id?: unknown }>(`/repos/${configured}`).catch((error: unknown) => {
+      throw new Error(`could not read ${configured} from GitHub: ${message(error)}`);
     });
-    const name = answer.full_name;
-    if (typeof name !== 'string' || name.toLowerCase() !== repo.toLowerCase()) {
+    const name = typeof answer.full_name === 'string' && /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(answer.full_name) ? answer.full_name : null;
+    const id = numericId(answer.id);
+    if (expected && id !== expected.id) {
+      const named = name && name.toLowerCase() !== configured.toLowerCase() ? ` under the name ${name}` : '';
       throw new Error(
-        this.cloud
-          ? `the cloud module's release_repo names ${repo}, which GitHub calls ${String(name)}: set it to ${String(name)} and run openadlc cloud apply, then update`
-          : `the checkout's origin names ${repo}, which GitHub calls ${String(name)}: point origin at ${String(name)} (git remote set-url origin …), then update`,
+        `GitHub answers ${configured} with ${id ? `repository id ${id}` : 'no repository id'}${named}, and ${configured} is expected to be repository id ${expected.id} (${repositoryIdSourceWords(expected.source)}): a repository that took the name is not the one this install updates from, so nothing is downloaded`,
       );
     }
-    return name;
+    if (!name || name.toLowerCase() !== configured.toLowerCase()) {
+      if (name && expected && id) {
+        const move = { from: configured, to: name, id };
+        if (!this.cloud) return { configured, repo: name, pin: expected, move };
+        throw new Error(`${configured} has moved to ${name} (the same repository, id ${id}): set release_repository to ${name} and run openadlc cloud apply, then update`);
+      }
+      // No id to tell a move from another repository that took the name.
+      throw new Error(
+        this.cloud
+          ? `the cloud module's release_repo names ${configured}, which GitHub calls ${String(name)}: set it to ${String(name)} and run openadlc cloud apply, then update`
+          : `the checkout's origin names ${configured}, which GitHub calls ${String(name)}: point origin at ${String(name)} (git remote set-url origin …), then update`,
+      );
+    }
+    if (expected) return { configured, repo: name, pin: expected, move: null };
+    if (!id) throw new Error(`GitHub gave no repository id for ${configured}, so its releases cannot be held to one, and none is taken`);
+    return { configured, repo: name, pin: { id, source: 'first-use' }, move: null };
+  }
+
+  /**
+   * Records the id a release's attestation named for the configured name,
+   * once: when there is no record for that name yet. On the first use that
+   * is what holds every later release to the same repository; the audit log
+   * and the row say so. A record that cannot be written leaves the next run
+   * a first use again, and the update goes on.
+   */
+  private async recordRepository(source: ReleaseRepository, tag: string): Promise<void> {
+    try {
+      const configured = source.configured.toLowerCase();
+      if (parseReleaseRepositoryRecord((await this.store.all())[KEY.repository])?.configured === configured) return;
+      const record: ReleaseRepositoryRecord = { configured, id: source.pin.id, name: source.repo, tag, recordedAt: this.now().toISOString() };
+      await this.store.set(KEY.repository, JSON.stringify(record), 'openadlc');
+      this.log(`self-update: recorded ${source.repo} as repository id ${record.id} from ${tag}; later releases must come from that repository`);
+      await this.audit({ actor: 'openadlc', action: 'openadlc.release_repository_recorded', target: 'openadlc', payload: { ...record, source: source.pin.source } }).catch(() => undefined);
+    } catch (error) {
+      this.log(`self-update: could not record ${source.repo}'s repository id: ${message(error)}`);
+    }
   }
 
   /** A release a run passed over for an older one, in the audit log: the person should know one was refused. */
@@ -807,7 +901,7 @@ export class SelfUpdate {
    * choice that could not read the releases, or found one it cannot take,
    * leaves the stored one, whose look time says how old it is.
    */
-  private async rememberChoice(choice: Choice, forHead: string): Promise<void> {
+  private async rememberChoice(choice: Choice, forHead: string, move: RepositoryMove | null = null): Promise<void> {
     if (!(choice.take && choice.tag) && choice.state !== 'current') return;
     const stored = parse<SelfUpdateCandidate>((await this.store.all())[KEY.candidate]);
     const checkedAt = this.now().toISOString();
@@ -823,6 +917,7 @@ export class SelfUpdate {
           forHead,
         }
       : { tag: null, sha: null, publishedAt: null, reason: choice.reason, checkedAt, forHead };
+    if (move) candidate.repositoryMove = move;
     // The tags found moved belong to the releases they were read for; the run's own are on the run.
     if (this.cloud && stored?.moved?.length && stored.forHead === forHead && stored.tag === candidate.tag) candidate.moved = stored.moved;
     await this.store.set(KEY.candidate, JSON.stringify(candidate), 'openadlc');
@@ -886,12 +981,18 @@ export class SelfUpdate {
     const candidate = elsewhere ? null : stored;
     const last = parse<SelfUpdateLast>(all[KEY.last]);
     const run = this.current ?? parse<CloudSelfUpdateRun>(all[KEY.run]);
+    const repository = this.cloud ? this.cloud.install.repo : check.repo;
+    const recorded = parseReleaseRepositoryRecord(all[KEY.repository]);
+    const pin = repository ? expectedRepositoryId({ configured: repository, moduleId: this.cloud?.install.repoId ?? null, recorded }) : null;
+    // A move holds only while origin still names where the repository was:
+    // once a person points it at the new name, it is said no more.
+    const move = candidate?.repositoryMove ?? last?.repositoryMove ?? null;
     const scheduled = schedule.mode === 'schedule';
     const asSchedule = { enabled: true, day: schedule.day, time: schedule.time };
     const slot = schedule.slot ? new Date(schedule.slot) : null;
     return {
       backend: this.cloud ? 'cloud' : 'checkout',
-      repository: this.cloud ? this.cloud.install.repo : check.repo,
+      repository,
       inUse: started,
       candidate: candidate?.tag ? { tag: candidate.tag, sha: candidate.sha, publishedAt: candidate.publishedAt, ...(candidate.newest ? { newest: candidate.newest } : {}) } : null,
       candidateReason: elsewhere ? `not asked yet on ${(started?.sha === head ? started.tag : null) ?? short(head)}` : (candidate?.reason ?? 'not asked yet'),
@@ -906,6 +1007,8 @@ export class SelfUpdate {
       last,
       attention: selfUpdateAttention(last),
       movedTags: this.cloud ? movedTagsSaid(this.cloud.install.repo, [...(candidate?.moved ?? []), ...(run?.cloud?.moved ?? [])]) : [],
+      repositoryId: pin ? { id: pin.id, source: pin.source, ...(pin.source === 'recorded' && recorded ? { tag: recorded.tag, recordedAt: recorded.recordedAt } : {}) } : null,
+      repositoryMove: !this.cloud && move && repository && move.from.toLowerCase() === repository.toLowerCase() ? { ...move, checkout: this.deps.repoRoot } : null,
     };
   }
 
@@ -940,23 +1043,28 @@ export class SelfUpdate {
       await ended('skipped', check.reason, { from: check.head, to: check.head });
       return;
     }
-    // The name as GitHub has it: the certificate names the repository so, and
-    // a remote spelled in another case would fail the check on every release.
-    let repo: string;
+    // The name as GitHub has it, which the certificate names the repository
+    // by: a remote spelled in another case would fail the check on every
+    // release. And the id every release must name, which a namesake at a
+    // freed name does not have.
+    let source: ReleaseRepository;
     try {
-      repo = await this.canonicalRepository(check.repo);
+      source = await this.releaseRepository(check.repo);
     } catch (error) {
       await ended('failed', message(error), { from: check.head, to: check.head, step: 'releases' });
       return;
     }
+    const repo = source.repo;
+    if (source.move) this.log(`self-update: ${source.move.from} has moved to ${source.move.to} (repository id ${source.move.id}); its releases are taken from there`);
     const choice = this.cloud ? await this.cloudChoose(repo, check.head) : await this.choose(repo, check.head);
-    await this.rememberChoice(choice, check.head).catch((error: unknown) => this.log(`self-update: could not keep what the run found: ${message(error)}`));
+    await this.rememberChoice(choice, check.head, source.move).catch((error: unknown) => this.log(`self-update: could not keep what the run found: ${message(error)}`));
     if (!choice.take || !choice.tag || !choice.sha) {
       await ended(choice.state ?? 'current', choice.reason, {
         from: check.head,
         to: check.head,
         tag: choice.tag,
         ...(choice.step ? { step: choice.step } : {}),
+        ...(source.move ? { repositoryMove: source.move } : {}),
       });
       return;
     }
@@ -973,7 +1081,7 @@ export class SelfUpdate {
     };
     this.current = run;
     await this.store.set(KEY.run, JSON.stringify(run), input.actor);
-    void this.prepare(run, repo, choice.candidates).catch((error: unknown) => this.log(`self-update: preparing ${run.tag} ended unexpectedly: ${message(error)}`));
+    void this.prepare(run, source, choice.candidates).catch((error: unknown) => this.log(`self-update: preparing ${run.tag} ended unexpectedly: ${message(error)}`));
   }
 
   /**
@@ -982,16 +1090,18 @@ export class SelfUpdate {
    * that fails is passed over, in the audit log. Any later failure removes
    * what it made and records why.
    */
-  private async prepare(first: CloudSelfUpdateRun, repo: string, candidates: Choice['candidates']): Promise<void> {
-    if (this.cloud) return this.checkImages(this.cloud, first, repo, candidates[0]?.assets ?? []);
+  private async prepare(first: CloudSelfUpdateRun, source: ReleaseRepository, candidates: Choice['candidates']): Promise<void> {
+    if (this.cloud) return this.checkImages(this.cloud, first, source, candidates[0]?.assets ?? []);
+    const repo = source.repo;
     let run = first;
     const refused: StepFailed[] = [];
     let verified: { paths: ReturnType<typeof selfUpdatePaths>; archive: string } | null = null;
     for (const candidate of candidates.length > 0 ? candidates : [{ tag: first.tag, sha: first.to }]) {
       const paths = selfUpdatePaths(this.deps.home, candidate.tag);
       try {
-        const archive = await this.fetchAndCheck(repo, candidate.tag, candidate.sha, paths);
+        const archive = await this.fetchAndCheck(repo, candidate.tag, candidate.sha, paths, source.pin);
         verified = { paths, archive };
+        await this.recordRepository(source, candidate.tag);
         if (candidate.tag !== run.tag) {
           run = { ...run, tag: candidate.tag, to: candidate.sha };
           this.current = run;
@@ -1049,7 +1159,7 @@ export class SelfUpdate {
    * `SHA256SUMS` and then its attestation; answers the archive's path. Nothing
    * of the archive is read before both pass.
    */
-  private async fetchAndCheck(repo: string, tag: string, commit: string, paths: ReturnType<typeof selfUpdatePaths>): Promise<string> {
+  private async fetchAndCheck(repo: string, tag: string, commit: string, paths: ReturnType<typeof selfUpdatePaths>, repositoryId: ExpectedRepositoryId): Promise<string> {
     const names = releaseAssets(tag);
     const file = (name: string) => join(paths.download, name);
     await this.removeStaging(paths);
@@ -1067,7 +1177,8 @@ export class SelfUpdate {
     });
     await this.step('attestation', async () => {
       // The documented check, and what it verified read back: the run behind
-      // the attestation was the tag's push, started by release.yml at it.
+      // the attestation was the tag's push, started by release.yml at it, in
+      // the repository this install expects by its id.
       const verified = await this.deps
         .run('gh', [...attestationCheckArgs({ archive: file(names.archive), bundle: file(names.bundle), repo, tag, commit }), '--format', 'json'], {
           cwd: paths.download,
@@ -1077,7 +1188,7 @@ export class SelfUpdate {
         .catch((error: unknown) => {
           throw new Error(`gh attestation verify refused ${names.archive}, so it is not unpacked: ${clip(message(error), 500)}`);
         });
-      const problem = attestationRunProblem(verified, { repo, tag });
+      const problem = attestationRunProblem(verified, { repo, tag, repositoryId });
       if (problem) throw new Error(`${problem}, so ${names.archive} is not unpacked`);
     });
     return file(names.archive);
@@ -1424,10 +1535,12 @@ export class SelfUpdate {
    * digest now is said in the log, the audit log and the row, and the
    * recorded digest is what rolls.
    */
-  private async checkImages(cloud: CloudUpdate, run: CloudSelfUpdateRun, repo: string, assets: readonly string[]): Promise<void> {
+  private async checkImages(cloud: CloudUpdate, run: CloudSelfUpdateRun, source: ReleaseRepository, assets: readonly string[]): Promise<void> {
+    const repo = source.repo;
     let checked;
     try {
-      checked = await cloud.verify(repo, { tag: run.tag, assets }, run.to);
+      checked = await cloud.verify(repo, { tag: run.tag, assets }, run.to, source.pin);
+      await this.recordRepository(source, run.tag);
     } catch (error) {
       await this.failRun(run, 'images', `${message(error)}; ${ONE_RELEASE_AT_A_TIME}, so it stays on ${run.cloud?.fromTag ?? 'its release'} until ${run.tag} checks out, or until it is rolled past ${run.tag} by hand (openadlc cloud update --release <tag>)`);
       return;

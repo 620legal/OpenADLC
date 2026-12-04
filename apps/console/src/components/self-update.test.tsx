@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EngineUpdatesPanel, type EngineUpdatesView } from './engine-updates';
-import { cloudSteps, SelfUpdate, SelfUpdateRow, selfUpdateSentence, updateNowRefusal, wouldTakeText, type SelfUpdateView } from './self-update';
+import { cloudSteps, repositoryIdText, SelfUpdate, SelfUpdateRow, selfUpdateSentence, updateNowRefusal, wouldTakeText, type SelfUpdateView } from './self-update';
 
 /**
  * OpenADLC's own row in Settings → System: the commit in use, the release an
@@ -111,6 +111,33 @@ describe('the OpenADLC row', () => {
   it('disables Update now while a run is in flight, naming it', () => {
     const html = renderToStaticMarkup(<ul><SelfUpdateRow view={{ ...VIEW, running: { ...RUN, phase: 'waiting' } }} busy={null} error={null} onUpdate={() => undefined} /></ul>);
     expect(html).toMatch(/<button[^>]*title="an update to v0\.2\.0 is waiting, started by jane@example\.com"[^>]*disabled=""/);
+  });
+
+  it('says which repository id releases are pinned to, and where it came from', () => {
+    expect(text(VIEW)).not.toContain('repository id');
+    const project = { ...VIEW, repositoryId: { id: '1408842359', source: 'project' as const } };
+    expect(repositoryIdText(project)).toBe("Pinned to repository id 1408842359, OpenADLC's own: a release made in any other repository is refused, whatever its name.");
+    expect(text(project)).toContain('Pinned to repository id 1408842359');
+    const fork = { ...VIEW, repository: 'acme/fork' };
+    expect(repositoryIdText({ ...fork, repositoryId: { id: '77001', source: 'recorded', tag: 'v0.2.0', recordedAt: '2026-10-21T10:00:00.000Z' } })).toBe(
+      'Recorded acme/fork as repository id 77001 from v0.2.0; later releases must come from that repository.',
+    );
+    expect(repositoryIdText({ ...fork, repositoryId: { id: '77001', source: 'module' } })).toMatch(/^Pinned to repository id 77001, the cloud module's release_repository_id/);
+    expect(repositoryIdText({ ...fork, repositoryId: null })).toBeNull();
+  });
+
+  it('says a repository moved, by the same id, and how to point the checkout at it', () => {
+    const moved = { ...VIEW, repository: '620legal/OpenADLC', repositoryMove: { from: '620legal/OpenADLC', to: 'acme/OpenADLC', id: '1408842359', checkout: '/Users/me/OpenADLC' } };
+    const row = text(moved);
+    expect(row).toContain('620legal/OpenADLC has moved to acme/OpenADLC (the same repository, id 1408842359). Releases are taken from acme/OpenADLC. Point this checkout at it:');
+    expect(row).toContain('git -C /Users/me/OpenADLC remote set-url origin https://github.com/acme/OpenADLC.git');
+    expect(text({ ...VIEW, repositoryMove: null })).not.toContain('has moved');
+  });
+
+  it('says a refusal on the id through the last result, naming both ids', () => {
+    const last = { trigger: 'schedule' as const, actor: 'schedule', from: 'a'.repeat(40), to: 'a'.repeat(40), tag: null, startedAt: 't', finishedAt: '2026-10-25T18:20:00.000Z' };
+    const reason = 'GitHub answers acme/fork with repository id 999001, and acme/fork is expected to be repository id 77001 (as this install recorded it from a release it took): a repository that took the name is not the one this install updates from, so nothing is downloaded';
+    expect(selfUpdateSentence({ ...VIEW, last: { ...last, state: 'failed', step: 'releases', reason } }).text).toBe(`Failed Oct 25, 18:20 at releases: ${reason}.`);
   });
 
   it('is the first row of the same table as the engines', () => {

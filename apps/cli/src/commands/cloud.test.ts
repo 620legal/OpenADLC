@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { imageAttestationCheckArgs, releaseAssets } from '@openadlc/shared';
+import { imageAttestationCheckArgs, PROJECT_REPOSITORY_ID, releaseAssets } from '@openadlc/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   configureDefaults,
@@ -39,6 +39,8 @@ import {
   postApplySteps,
   releaseDigest,
   releaseMirror,
+  releaseRepositoryPin,
+  updateTarget,
   remoteTfVars,
   rollSteps,
   settledAnswers,
@@ -954,7 +956,16 @@ interface World {
   retagged?: string[];
   /** `<tag>/<image>` whose recorded digest ghcr.io no longer serves: a version deleted from the package. */
   deleted?: string[];
+  /** The repository the releases are in; OpenADLC's own when absent. */
+  repo?: string;
+  /** What GitHub answers for the repository's name: its spelling and id. OpenADLC's own when absent. */
+  github?: { full_name: string; id: number };
+  /** The repository id each certificate names; the repository's own when absent. */
+  certificateId?: string;
 }
+
+/** A name as a regular expression matches it literally. */
+const literally = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 
 /**
  * GitHub and ghcr.io, stood in for: the releases `gh api` lists, the commits
@@ -964,6 +975,10 @@ interface World {
  * the file of exactly those bundles, and answers as `--format json` does.
  */
 function releaseWorld(world: World) {
+  const repo = world.repo ?? REPO;
+  const name = literally(repo);
+  const lower = literally(repo.toLowerCase());
+  const github = world.github ?? { full_name: repo, id: repo === REPO ? Number(PROJECT_REPOSITORY_ID) : 77_001 };
   const gh: string[][] = [];
   const verified: string[][] = [];
   const got: { url: string; headers: Record<string, string> }[] = [];
@@ -981,7 +996,8 @@ function releaseWorld(world: World) {
   const runners: ReleaseRunners = {
     gh: async (args) => {
       gh.push(args);
-      const listing = /^repos\/620legal\/OpenADLC\/releases\?per_page=100(?:&page=(\d+))?$/.exec(args[1] ?? '');
+      if (args[0] === 'api' && args[1] === `repos/${repo}` && args.length === 2) return { code: 0, stdout: JSON.stringify(github), stderr: '' };
+      const listing = new RegExp(`^repos/${name}/releases\\?per_page=100(?:&page=(\\d+))?$`).exec(args[1] ?? '');
       if (args[0] === 'api' && listing) {
         const page = Number(listing[1] ?? '1');
         const listed = world.releases.slice((page - 1) * 100, page * 100).map((release) => ({
@@ -994,17 +1010,17 @@ function releaseWorld(world: World) {
         }));
         return { code: 0, stdout: JSON.stringify(listed), stderr: '' };
       }
-      const commit = /^repos\/620legal\/OpenADLC\/commits\/(v[0-9.]+)$/.exec(args[1] ?? '');
+      const commit = new RegExp(`^repos/${name}/commits/(v[0-9.]+)$`).exec(args[1] ?? '');
       if (args[0] === 'api' && commit && published(commit[1]!)) return { code: 0, stdout: `${commitOf(commit[1]!)}\n`, stderr: '' };
       return { code: 1, stdout: '', stderr: `gh ${args.join(' ')}: not stood in for` };
     },
     verify: async (args) => {
       verified.push(args);
-      const subject = /^oci:\/\/ghcr\.io\/620legal\/openadlc\/(service|console)@(sha256:[0-9a-f]{64})$/.exec(args[2] ?? '');
+      const subject = new RegExp(`^oci://ghcr\\.io/${lower}/(service|console)@(sha256:[0-9a-f]{64})$`).exec(args[2] ?? '');
       const found = subject ? byDigest.get(subject[2]!) : undefined;
       if (!subject || !found || found.image !== subject[1]) return { code: 1, stdout: '', stderr: 'no attestations found' };
       const bundle = args[args.indexOf('--bundle') + 1] ?? '';
-      const expected = [...imageAttestationCheckArgs({ repo: REPO, image: found.image, digest: subject[2]!, tag: found.tag, commit: commitOf(found.tag), bundle }), '--format', 'json'];
+      const expected = [...imageAttestationCheckArgs({ repo, image: found.image, digest: subject[2]!, tag: found.tag, commit: commitOf(found.tag), bundle }), '--format', 'json'];
       if (JSON.stringify(args) !== JSON.stringify(expected)) return { code: 1, stdout: '', stderr: `unexpected arguments: ${args.join(' ')}` };
       const key = `${found.tag}/${found.image}`;
       // The file holds every bundle the API gave, one JSON line each.
@@ -1012,18 +1028,22 @@ function releaseWorld(world: World) {
       if (JSON.stringify(lines) !== JSON.stringify(bundles(key))) return { code: 1, stdout: '', stderr: `the bundle file is not the API's: ${JSON.stringify(lines)}` };
       if (world.refused?.[key]) return { code: 1, stdout: '', stderr: world.refused[key]! };
       const trigger = world.dispatched?.includes(key) ? 'workflow_dispatch' : 'push';
-      const certificate = { buildTrigger: trigger, buildConfigURI: `https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/${found.tag}` };
+      const certificate = {
+        buildTrigger: trigger,
+        buildConfigURI: `https://github.com/${repo}/.github/workflows/release.yml@refs/tags/${found.tag}`,
+        sourceRepositoryIdentifier: world.certificateId ?? String(github.id),
+      };
       return { code: 0, stdout: JSON.stringify([{ verificationResult: { signature: { certificate } } }]), stderr: '' };
     },
     get: async (url, headers) => {
       got.push({ url, headers });
-      const attestations = /^https:\/\/api\.github\.com\/repos\/620legal\/OpenADLC\/attestations\/sha256%3A([0-9a-f]{64})$/.exec(url);
+      const attestations = new RegExp(`^https://api\\.github\\.com/repos/${name}/attestations/sha256%3A([0-9a-f]{64})$`).exec(url);
       if (attestations) {
         const found = byDigest.get(`sha256:${attestations[1]}`);
         if (!found || world.unattested?.includes(`${found.tag}/${found.image}`)) return { status: 404, body: Buffer.from('{"message":"Not Found"}') };
         return { status: 200, body: Buffer.from(JSON.stringify({ attestations: bundles(`${found.tag}/${found.image}`).map((bundle) => ({ bundle, repository_id: 1 })) })) };
       }
-      const download = /^https:\/\/github\.com\/620legal\/OpenADLC\/releases\/download\/(v[0-9.]+)\/(SHA256SUMS|images\.json)$/.exec(url);
+      const download = new RegExp(`^https://github\\.com/${name}/releases/download/(v[0-9.]+)/(SHA256SUMS|images\\.json)$`).exec(url);
       if (download) {
         const [, tag, name] = download as unknown as [string, string, string];
         if (!world.recorded?.includes(tag) || (name === 'images.json' && world.unserved?.includes(tag))) return { status: 404, body: Buffer.from('Not Found') };
@@ -1031,10 +1051,10 @@ function releaseWorld(world: World) {
         return { status: 200, body: name === 'images.json' ? record : Buffer.from(`${'f'.repeat(64)}  openadlc-${tag}.tar.gz\n${digestOf(record).slice(7)}  images.json\n`) };
       }
       if (world.offline) throw new Error('could not reach ghcr.io: getaddrinfo ENOTFOUND ghcr.io');
-      const token = /^https:\/\/ghcr\.io\/token\?scope=repository%3A(620legal%2Fopenadlc%2F[a-z]+)%3Apull&service=ghcr\.io$/.exec(url);
+      const token = new RegExp(`^https://ghcr\\.io/token\\?scope=repository%3A(${literally(encodeURIComponent(`${repo.toLowerCase()}/`))}[a-z]+)%3Apull&service=ghcr\\.io$`).exec(url);
       if (token) return { status: 200, body: Buffer.from(JSON.stringify({ token: `anonymous-${decodeURIComponent(token[1]!)}` })) };
-      const wanted = /^https:\/\/ghcr\.io\/v2\/620legal\/openadlc\/(service|console)\/manifests\/(v[0-9.]+|sha256:[0-9a-f]{64})$/.exec(url);
-      if (!wanted || headers.authorization !== `Bearer anonymous-620legal/openadlc/${wanted[1]}`) return { status: 401, body: Buffer.from('{}') };
+      const wanted = new RegExp(`^https://ghcr\\.io/v2/${lower}/(service|console)/manifests/(v[0-9.]+|sha256:[0-9a-f]{64})$`).exec(url);
+      if (!wanted || headers.authorization !== `Bearer anonymous-${repo.toLowerCase()}/${wanted[1]}`) return { status: 401, body: Buffer.from('{}') };
       const image = wanted[1] as 'service' | 'console';
       if (wanted[2]!.startsWith('sha256:')) {
         const served = world.releases
@@ -1046,7 +1066,7 @@ function releaseWorld(world: World) {
       return { status: 200, body: manifest(world.retagged?.includes(`${wanted[2]}/${image}`) ? `${wanted[2]}+again` : wanted[2]!, image) };
     },
   };
-  const mirrored = (tag: string, image: 'service' | 'console') => `${MIRROR}/620legal/openadlc/${image}@${digest(tag, image)}`;
+  const mirrored = (tag: string, image: 'service' | 'console') => `${MIRROR}/${repo.toLowerCase()}/${image}@${digest(tag, image)}`;
   return { runners, gh, verified, got, digest, again, mirrored };
 }
 
@@ -1095,6 +1115,44 @@ describe('the digest a release tag names', () => {
   it('is refused, saying the packages may not be public yet, when ghcr.io will not show it', async () => {
     const { runners } = releaseWorld({ releases: [{ tag: 'v0.2.0' }], hidden: ['v0.2.0/console'] });
     await expect(releaseDigest(REPO, 'console', 'v0.2.0', runners.get)).rejects.toThrow(/ghcr\.io\/620legal\/openadlc\/console:v0\.2\.0[\s\S]*public/);
+  });
+});
+
+describe('the repository id a release is held to', () => {
+  const settings = { project_id: 'example-project' };
+
+  it('is read from the settings as digits, and anything else is refused, naming the setting', () => {
+    expect(updateTarget(settings)).toMatchObject({ repo: REPO, repoId: null });
+    expect(updateTarget({ ...settings, release_repository_id: '' })).toMatchObject({ repoId: null });
+    expect(updateTarget({ ...settings, release_repository_id: '4242' })).toMatchObject({ repoId: '4242' });
+    expect(updateTarget({ ...settings, release_repository_id: 4242 })).toMatchObject({ repoId: '4242' });
+    for (const bad of ['acme/fork', '01', '12 34', true, ['1']]) {
+      expect(updateTarget({ ...settings, release_repository_id: bad })).toMatch(/^the settings' release_repository_id .* is not a repository's id: it is digits only/);
+    }
+  });
+
+  it('is OpenADLC’s constant for its own repository, then the settings’, and asks GitHub only on a first use', async () => {
+    const asked: string[][] = [];
+    const gh = async (args: string[]) => {
+      asked.push(args);
+      return { code: 0, stdout: JSON.stringify({ full_name: 'Acme/Fork', id: 77_001 }), stderr: '' };
+    };
+    expect(await releaseRepositoryPin(REPO, '5', gh)).toEqual({ pin: { id: PROJECT_REPOSITORY_ID, source: 'project' }, firstUse: false });
+    expect(await releaseRepositoryPin('acme/fork', '5', gh)).toEqual({ pin: { id: '5', source: 'module' }, firstUse: false });
+    expect(asked).toEqual([]);
+    expect(await releaseRepositoryPin('acme/fork', null, gh)).toEqual({ pin: { id: '77001', source: 'first-use' }, firstUse: true });
+    expect(asked).toEqual([['api', 'repos/acme/fork']]);
+  });
+
+  it('is written by configure on a first use, from the release it took', async () => {
+    const fork: World = { releases: [{ tag: 'v0.2.0' }], repo: 'acme/fork' };
+    const chosen = await configuredImages({ build: false, region: 'us-central1', projectId: 'example-project', prefix: 'openadlc', repo: 'acme/fork' }, releaseWorld(fork).runners);
+    expect(chosen).toMatchObject({ repositoryId: '77001' });
+    expect('said' in chosen && chosen.said.join('\n')).toContain("release_repository_id: 77001, the id v0.2.0's attestations name");
+    // With the id set, nothing more is written, and a release made elsewhere is refused.
+    const kept = await configuredImages({ build: false, region: 'us-central1', projectId: 'example-project', prefix: 'openadlc', repo: 'acme/fork', repoId: '77001' }, releaseWorld({ ...fork, certificateId: '999001' }).runners);
+    expect(kept.images).toBeNull();
+    expect('reasons' in kept && kept.reasons.join('\n')).toMatch(/repository id 999001, and acme\/fork is expected to be repository id 77001/);
   });
 });
 
@@ -1411,6 +1469,40 @@ describe('openadlc cloud update', () => {
     ]);
   });
 
+  it('on the first update from a repository with no id set, holds the release to GitHub’s id for it and writes that id into the settings', async () => {
+    const fork: World = { ...world, repo: 'acme/fork' };
+    const forked = { ...settings, release_repository: 'acme/fork' };
+    const { runners, saved, mirrored } = install(fork, releaseWorld(fork).mirrored('v0.1.0', 'service'));
+    expect(await updateCommand(forked, undefined, runners)).toBe(0);
+    expect(saved).toEqual([
+      { ...forked, console_image: mirrored('v0.2.0', 'console'), hostd_image: mirrored('v0.2.0', 'service'), bridge_image: mirrored('v0.2.0', 'service'), release_repository_id: '77001' },
+    ]);
+  });
+
+  it('refuses a release made in another repository than the settings’ id, naming both, and rolls nothing', async () => {
+    const fork: World = { ...world, repo: 'acme/fork', certificateId: '999001' };
+    const { runners, ran, saved, printed } = install(fork, releaseWorld(fork).mirrored('v0.1.0', 'service'));
+    expect(await updateCommand({ ...settings, release_repository: 'acme/fork', release_repository_id: '77001' }, undefined, runners)).toBe(1);
+    expect(ran).toEqual([]);
+    expect(saved).toEqual([]);
+    expect(printed.join('\n')).toMatch(/made in repository id 999001, and acme\/fork is expected to be repository id 77001 \(the cloud module's release_repository_id\)/);
+  });
+
+  it('refuses a namesake of OpenADLC’s own repository by the pinned id, whatever GitHub answers', async () => {
+    const { runners, ran, printed } = install({ ...world, certificateId: '999001' }, v010());
+    expect(await updateCommand(settings, undefined, runners)).toBe(1);
+    expect(ran).toEqual([]);
+    expect(printed.join('\n')).toMatch(/made in repository id 999001, and 620legal\/OpenADLC is expected to be repository id 1408842359/);
+  });
+
+  it('refuses to start a first use from a name GitHub calls something else, since a move and a namesake look alike', async () => {
+    const fork: World = { ...world, repo: 'acme/fork', github: { full_name: 'other/fork', id: 77_001 } };
+    const { runners, ran, printed } = install(fork, releaseWorld(fork).mirrored('v0.1.0', 'service'));
+    expect(await updateCommand({ ...settings, release_repository: 'acme/fork' }, undefined, runners)).toBe(1);
+    expect(ran).toEqual([]);
+    expect(printed.join('\n')).toMatch(/names acme\/fork, which GitHub calls other\/fork.*release_repository_id/);
+  });
+
   it('refuses to skip a release whose images do not check out, and rolls nothing', async () => {
     const { runners, ran, printed, saved } = install({ ...world, refused: { 'v0.2.0/console': 'no matching attestation' } }, v010());
     expect(await updateCommand(settings, undefined, runners)).toBe(1);
@@ -1599,7 +1691,7 @@ describe('the images in use, read into the settings before a plan or an apply', 
 });
 
 describe('the way back onto what a part ran', () => {
-  const target = { projectId: 'example-project', region: 'us-central1', zone: 'us-central1-b', prefix: 'openadlc', repo: REPO, mirror: MIRROR };
+  const target = { projectId: 'example-project', region: 'us-central1', zone: 'us-central1-b', prefix: 'openadlc', repo: REPO, repoId: null, mirror: MIRROR };
   it('writes a release image into the host’s file, and removes both files for anything else', () => {
     const release = `${MIRROR}/620legal/openadlc/service@${sha('a')}`;
     expect(goBackCommand(target, 'host', release)).toBe(
@@ -1620,7 +1712,7 @@ describe('the way back onto what a part ran', () => {
 
 describe('the commands an update rolls with', () => {
   it('never put a reference that is not a release image by digest on a command line', () => {
-    const target = { projectId: 'example-project', region: 'us-central1', zone: 'us-central1-b', prefix: 'openadlc', repo: REPO, mirror: MIRROR };
+    const target = { projectId: 'example-project', region: 'us-central1', zone: 'us-central1-b', prefix: 'openadlc', repo: REPO, repoId: null, mirror: MIRROR };
     const good = { tag: 'v0.2.0', commit: commitOf('v0.2.0'), service: `${MIRROR}/620legal/openadlc/service@${sha('a')}`, console: `${MIRROR}/620legal/openadlc/console@${sha('b')}` };
     expect(rollSteps(target, good).map((step) => step.name)).toEqual(['console', 'host', 'bridge']);
     expect(() => rollSteps(target, { ...good, service: `${MIRROR}/620legal/openadlc/service@${sha('a')}; reboot` })).toThrow();
@@ -1633,7 +1725,7 @@ describe('the commands an update rolls with', () => {
   ])('rolls %s under the names it has', (_, etc, dir, unit) => {
     // Run by a shell as the host's would, with each /etc in a scratch
     // directory and a sudo that only says what it was handed.
-    const target = { projectId: 'example-project', region: 'us-central1', zone: 'us-central1-b', prefix: 'openadlc', repo: REPO, mirror: MIRROR };
+    const target = { projectId: 'example-project', region: 'us-central1', zone: 'us-central1-b', prefix: 'openadlc', repo: REPO, repoId: null, mirror: MIRROR };
     const good = { tag: 'v0.2.0', commit: commitOf('v0.2.0'), service: `${MIRROR}/620legal/openadlc/service@${sha('a')}`, console: `${MIRROR}/620legal/openadlc/console@${sha('b')}` };
     const work = mkdtempSync(join(tmpdir(), 'openadlc-host-names-'));
     try {

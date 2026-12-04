@@ -23,6 +23,8 @@ const { Router } = await import('./router.js');
  * restart.
  */
 const REPO = 'acme/openadlc';
+/** acme/openadlc's repository id, as GitHub answers it and its releases' certificates carry it. */
+const REPO_ID = 424242;
 // Made up, and built here so that no credential-shaped literal is in the
 // source for the secret scan to find (`.gitleaks.toml`).
 const PAT = `ghp_${'a'.repeat(36)}`;
@@ -75,7 +77,10 @@ interface Fixture {
   failWrite: string | null;
   /** GitHub's spelling of the repository, when it differs from the remote's. */
   fullName?: string;
-  gh: { verify: 'pass' | 'fail'; help: string; trigger?: string; failTags?: string[] };
+  /** The repository id GitHub answers for the remote's name. */
+  repoId: number;
+  /** The repository id each release's certificate names; GitHub's answer when absent. */
+  gh: { verify: 'pass' | 'fail'; help: string; trigger?: string; failTags?: string[]; repoId?: string };
   pnpmFails: boolean;
   live: { id: string; bot: string; subjectRef: string; kind: string }[];
   engines: boolean;
@@ -139,6 +144,7 @@ function setUp(): Fixture {
     releases: [],
     calls: [],
     gh: { verify: 'pass', help: '--bundle --cert-identity --source-ref --source-digest --deny-self-hosted-runners' },
+    repoId: REPO_ID,
     pnpmFails: false,
     live: [],
     engines: false,
@@ -179,7 +185,11 @@ function updater(f: Fixture): InstanceType<typeof SelfUpdate> {
           {
             verificationResult: {
               signature: {
-                certificate: { buildTrigger: f.gh.trigger ?? 'push', buildConfigURI: `https://github.com/${args[args.indexOf('--repo') + 1]}/.github/workflows/release.yml@refs/tags/${tag}` },
+                certificate: {
+                  buildTrigger: f.gh.trigger ?? 'push',
+                  buildConfigURI: `https://github.com/${args[args.indexOf('--repo') + 1]}/.github/workflows/release.yml@refs/tags/${tag}`,
+                  sourceRepositoryIdentifier: f.gh.repoId ?? String(REPO_ID),
+                },
               },
             },
           },
@@ -194,11 +204,11 @@ function updater(f: Fixture): InstanceType<typeof SelfUpdate> {
     },
     fetch: (async (input: string | URL | Request) => {
       const url = String(input);
-      if (url === `https://api.github.com/repos/${REPO}`) return Response.json({ full_name: f.fullName ?? REPO });
+      if (url === `https://api.github.com/repos/${REPO}`) return Response.json({ full_name: f.fullName ?? REPO, id: f.repoId });
       if (url === `https://api.github.com/repos/${f.fullName ?? REPO}/releases?per_page=30`) return Response.json(f.releases);
       if (url.startsWith(`https://api.github.com/repos/${REPO}/commits/`)) return Response.json({ sha: f.release });
-      const download = /^https:\/\/github\.com\/acme\/openadlc\/releases\/download\/([^/]+)\/(.+)$/.exec(url);
-      const body = download ? f.files.get(decodeURIComponent(download[2]!)) : undefined;
+      const download = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/download\/([^/]+)\/(.+)$/.exec(url);
+      const body = download && download[1] === (f.fullName ?? REPO) ? f.files.get(decodeURIComponent(download[3]!)) : undefined;
       if (body) return new Response(body);
       return new Response('not found', { status: 404 });
     }) as typeof fetch,
@@ -938,7 +948,7 @@ describe('the repository’s name', () => {
     fixture.live = [{ id: 't1', bot: 'builder', subjectRef: 'openadlc#12', kind: 'build' }];
     const update = new SelfUpdate({ ...(updater(fixture) as unknown as { deps: object }).deps, fetch: (async (input: string | URL | Request) => {
       const url = String(input);
-      if (url === 'https://api.github.com/repos/acme/openadlc') return Response.json({ full_name: 'Acme/OpenADLC' });
+      if (url === 'https://api.github.com/repos/acme/openadlc') return Response.json({ full_name: 'Acme/OpenADLC', id: REPO_ID });
       if (url === 'https://api.github.com/repos/Acme/OpenADLC/releases?per_page=30') return Response.json(fixture.releases);
       const download = /^https:\/\/github\.com\/Acme\/OpenADLC\/releases\/download\/([^/]+)\/(.+)$/.exec(url);
       const body = download ? files.get(decodeURIComponent(download[2]!)) : undefined;
@@ -948,6 +958,105 @@ describe('the repository’s name', () => {
     await until(() => run()?.phase === 'waiting');
     const verify = fixture.calls.find((call) => call.command === 'gh' && !call.args.includes('--help'));
     expect(verify?.args).toContain('https://github.com/Acme/OpenADLC/.github/workflows/release-build.yml@refs/heads/main');
+  });
+});
+
+describe('the repository’s id', () => {
+  const recordFor = (configured: string, id = String(REPO_ID)) =>
+    JSON.stringify({ configured, id, name: configured, tag: 'v0.1.0', recordedAt: '2026-10-01T00:00:00.000Z' });
+  const downloads = () => fixture.calls.filter((call) => call.command === 'gh' && !call.args.includes('--help'));
+  const recorded = () => (fixture.settings.selfUpdateRepository ? (JSON.parse(fixture.settings.selfUpdateRepository) as Record<string, unknown>) : null);
+
+  it('refuses a namesake GitHub answers under the name, naming both ids, and downloads nothing', async () => {
+    fixture.settings.selfUpdateRepository = recordFor(REPO);
+    // Someone else's repository took the freed name.
+    fixture.repoId = 999_001;
+    const update = updater(fixture);
+    await update.start({ trigger: 'console', actor: 'jane@example.com' });
+    expect(last()).toMatchObject({ state: 'failed', step: 'releases' });
+    expect(last()?.reason).toMatch(/GitHub answers acme\/openadlc with repository id 999001, and acme\/openadlc is expected to be repository id 424242 \(as this install recorded it/);
+    expect(downloads()).toEqual([]);
+    expect([...fixture.files.keys()].some((name) => existsSync(join(selfUpdatePaths(fixture.home, 'v0.2.0').download, name)))).toBe(false);
+  });
+
+  it('refuses a release whose certificate has the right name and another repository id, naming both', async () => {
+    fixture.settings.selfUpdateRepository = recordFor(REPO);
+    fixture.gh.repoId = '999001';
+    const update = updater(fixture);
+    await update.start({ trigger: 'console', actor: 'jane@example.com' });
+    await until(() => last() !== null);
+    await update.removing;
+    expect(last()).toMatchObject({ state: 'failed', step: 'attestation' });
+    expect(last()?.reason).toMatch(/the attestation was made in repository id 999001, and acme\/openadlc is expected to be repository id 424242/);
+    expect(last()?.reason).toMatch(/is not unpacked/);
+  });
+
+  it('follows a repository that moved, by the same id, and says so with the way to re-point origin', async () => {
+    fixture.settings.selfUpdateRepository = recordFor(REPO);
+    fixture.fullName = 'acme-new/openadlc';
+    fixture.live = [{ id: 't1', bot: 'builder', subjectRef: 'openadlc#12', kind: 'build' }];
+    const update = updater(fixture);
+    await update.start({ trigger: 'console', actor: 'jane@example.com' });
+    await until(() => run()?.phase === 'waiting');
+    // Listed, downloaded and checked under the new name.
+    const verify = downloads()[0];
+    expect(verify?.args[verify.args.indexOf('--repo') + 1]).toBe('acme-new/openadlc');
+    expect(verify?.args).toContain('https://github.com/acme-new/openadlc/.github/workflows/release-build.yml@refs/heads/main');
+    const view = await update.view();
+    expect(view.repositoryMove).toEqual({ from: REPO, to: 'acme-new/openadlc', id: String(REPO_ID), checkout: fixture.checkout });
+    expect(view.repositoryId).toMatchObject({ id: String(REPO_ID), source: 'recorded', tag: 'v0.1.0' });
+  });
+
+  it('refuses another repository under a new name when no id is recorded to tell a move by', async () => {
+    fixture.fullName = 'someone/else';
+    await updater(fixture).start({ trigger: 'console', actor: 'jane@example.com' });
+    expect(last()).toMatchObject({ state: 'failed', step: 'releases' });
+    expect(last()?.reason).toMatch(/the checkout's origin names acme\/openadlc, which GitHub calls someone\/else/);
+  });
+
+  it('records the id on the first use, and holds a later release to it', async () => {
+    fixture.pnpmFails = true;
+    const update = updater(fixture);
+    expect((await update.view()).repositoryId).toBeNull();
+    await update.start({ trigger: 'console', actor: 'jane@example.com' });
+    await until(() => last() !== null);
+    await update.removing;
+    // The attestation passed; the install step failed after it.
+    expect(last()).toMatchObject({ state: 'failed', step: 'install' });
+    expect(recorded()).toMatchObject({ configured: REPO, id: String(REPO_ID), name: REPO, tag: 'v0.2.0' });
+    expect(fixture.audits.find((entry) => entry.action === 'openadlc.release_repository_recorded')?.payload).toMatchObject({ id: String(REPO_ID), tag: 'v0.2.0', source: 'first-use' });
+    expect((await update.view()).repositoryId).toMatchObject({ id: String(REPO_ID), source: 'recorded', tag: 'v0.2.0' });
+
+    // GitHub now answers the name with another repository's id, and its release names that id.
+    fixture.pnpmFails = false;
+    fixture.repoId = 999_001;
+    fixture.gh.repoId = '999001';
+    await update.start({ trigger: 'console', actor: 'jane@example.com' });
+    expect(last()).toMatchObject({ state: 'failed', step: 'releases' });
+    expect(last()?.reason).toMatch(/repository id 999001.*expected to be repository id 424242/);
+  });
+
+  it('on the first use, refuses a release made in another repository than GitHub answers for the name', async () => {
+    fixture.gh.repoId = '999001';
+    const update = updater(fixture);
+    await update.start({ trigger: 'console', actor: 'jane@example.com' });
+    await until(() => last() !== null);
+    await update.removing;
+    expect(last()).toMatchObject({ state: 'failed', step: 'attestation' });
+    expect(last()?.reason).toMatch(/made in repository id 999001, and acme\/openadlc is expected to be repository id 424242 \(as GitHub answers for the name now/);
+    expect(recorded()).toBeNull();
+  });
+
+  it('starts a fresh first use once origin names another repository than the record was made for', async () => {
+    fixture.settings.selfUpdateRepository = recordFor('other/fork', '777');
+    fixture.pnpmFails = true;
+    const update = updater(fixture);
+    expect((await update.view()).repositoryId).toBeNull();
+    await update.start({ trigger: 'console', actor: 'jane@example.com' });
+    await until(() => last() !== null);
+    await update.removing;
+    expect(last()).toMatchObject({ state: 'failed', step: 'install' });
+    expect(recorded()).toMatchObject({ configured: REPO, id: String(REPO_ID) });
   });
 });
 
