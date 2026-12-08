@@ -6,11 +6,11 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/620legal/OpenADLC.git"
+    "url": "https://github.com/orzelig/OpenADLC.git"
   },
-  "homepage": "https://github.com/620legal/OpenADLC#readme",
+  "homepage": "https://github.com/orzelig/OpenADLC#readme",
   "bugs": {
-    "url": "https://github.com/620legal/OpenADLC/issues"
+    "url": "https://github.com/orzelig/OpenADLC/issues"
   },
   "packageManager": "pnpm@10.33.3",
   "engines": {

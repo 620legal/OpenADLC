@@ -929,11 +929,11 @@ describe('the terraform a plan or an apply runs', () => {
 
 // ------------------------------------------------------------------ release images
 
-const REPO = '620legal/OpenADLC';
+const REPO = 'orzelig/OpenADLC';
 const MIRROR = 'us-central1-docker.pkg.dev/example-project/openadlc-ghcr';
 const sha = (hex: string) => `sha256:${hex.repeat(64 / hex.length)}`;
 const commitOf = (tag: string) => createHash('sha1').update(tag).digest('hex');
-/** A release from before releases recorded their images' digests, as v0.1.2 to v0.1.4 are: its three files only. */
+/** A release from before releases recorded their images' digests, as v1.1.2 to v1.1.4 are: its three files only. */
 const unrecorded = (tag: string) => ({ tag, assets: Object.values(releaseAssets(tag)) });
 
 interface World {
@@ -1074,30 +1074,96 @@ describe('a release image as a cloud install pulls it', () => {
   it('is the image on ghcr.io, through the install’s mirror, by digest', () => {
     const mirror = releaseMirror('us-central1', 'example-project', 'openadlc');
     expect(mirror).toBe(MIRROR);
-    expect(mirrorImage(mirror, REPO, 'service', sha('a'))).toBe(`${MIRROR}/620legal/openadlc/service@${sha('a')}`);
+    expect(mirrorImage(mirror, REPO, 'service', 'v1.2.0', sha('a'))).toBe(`${MIRROR}/orzelig/openadlc/service@${sha('a')}`);
   });
 
   it('is told apart from any other image the bridge could run', () => {
-    expect(mirrorDigest(`${MIRROR}/620legal/openadlc/service@${sha('a')}`, MIRROR, REPO, 'service')).toBe(sha('a'));
+    expect(mirrorDigest(`${MIRROR}/orzelig/openadlc/service@${sha('a')}`, MIRROR, REPO, 'service')).toBe(sha('a'));
     for (const other of [
-      `${MIRROR}/620legal/openadlc/console@${sha('a')}`,
-      `${MIRROR}/620legal/openadlc/service:v0.2.0`,
-      `ghcr.io/620legal/openadlc/service@${sha('a')}`,
+      `${MIRROR}/orzelig/openadlc/console@${sha('a')}`,
+      `${MIRROR}/orzelig/openadlc/service:v1.2.0`,
+      `ghcr.io/orzelig/openadlc/service@${sha('a')}`,
       `us-central1-docker.pkg.dev/example-project/openadlc/bridge:latest`,
-      `${MIRROR}/620legal/openadlc/service@sha256:${'a'.repeat(63)}`,
+      `${MIRROR}/orzelig/openadlc/service@sha256:${'a'.repeat(63)}`,
     ]) {
       expect(mirrorDigest(other, MIRROR, REPO, 'service'), other).toBeNull();
+    }
+  });
+
+  it('is under the name a release published it under: 620legal up to v0.1.43, orzelig after the transfer', () => {
+    expect(mirrorImage(MIRROR, REPO, 'service', 'v0.1.43', sha('a'))).toBe(`${MIRROR}/620legal/openadlc/service@${sha('a')}`);
+    expect(mirrorImage(MIRROR, REPO, 'console', 'v0.1.44', sha('a'))).toBe(`${MIRROR}/orzelig/openadlc/console@${sha('a')}`);
+    // What an install runs may be either, for OpenADLC's own releases; a fork's only its own.
+    expect(mirrorDigest(`${MIRROR}/620legal/openadlc/service@${sha('a')}`, MIRROR, REPO, 'service')).toBe(sha('a'));
+    expect(mirrorDigest(`${MIRROR}/620legal/openadlc/service@${sha('a')}`, MIRROR, 'acme/fork', 'service')).toBeNull();
+    expect(mirrorDigest(`${MIRROR}/620legal/other/service@${sha('a')}`, MIRROR, REPO, 'service')).toBeNull();
+  });
+});
+
+/**
+ * A roll onto a release made before OpenADLC moved from 620legal to orzelig:
+ * its images stayed at ghcr.io/620legal/openadlc, and GitHub's attestations
+ * API answers 404 for them by either name, so their bundles are read beside
+ * them on the registry, with no sign-in, and checked as 620legal's.
+ */
+describe('a release from before the transfer', () => {
+  const digestOf = (body: Buffer) => `sha256:${createHash('sha256').update(body).digest('hex')}`;
+  const tag = 'v0.1.43';
+  const image = (name: string) => Buffer.from(JSON.stringify({ schemaVersion: 2, image: name, tag }));
+  const bundle = (name: string) => Buffer.from(JSON.stringify({ mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json', of: name }));
+  const bundleManifest = (name: string) => Buffer.from(JSON.stringify({ schemaVersion: 2, artifactType: 'application/vnd.dev.sigstore.bundle.v0.3+json', layers: [{ mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json', digest: digestOf(bundle(name)) }] }));
+  const record = Buffer.from(`${JSON.stringify({ format: 1, tag, commit: commitOf(tag), images: { service: digestOf(image('service')), console: digestOf(image('console')) } })}\n`);
+
+  it('is pulled from 620legal’s path, its bundles read from the registry, and checked against 620legal’s signer', async () => {
+    const got: { url: string; headers: Record<string, string> }[] = [];
+    const verified: string[][] = [];
+    const runners: ReleaseRunners = {
+      gh: async (args) => (args[1] === `repos/${REPO}/commits/${tag}` ? { code: 0, stdout: `${commitOf(tag)}\n`, stderr: '' } : { code: 1, stdout: '', stderr: 'not stood in for' }),
+      verify: async (args) => {
+        verified.push([...args, readFileSync(args[args.indexOf('--bundle') + 1]!, 'utf8')]);
+        const certificate = { buildTrigger: 'push', buildConfigURI: `https://github.com/620legal/OpenADLC/.github/workflows/release.yml@refs/tags/${tag}`, sourceRepositoryIdentifier: PROJECT_REPOSITORY_ID };
+        return { code: 0, stdout: JSON.stringify([{ verificationResult: { signature: { certificate } } }]), stderr: '' };
+      },
+      get: async (url, headers) => {
+        got.push({ url, headers });
+        if (url === `https://github.com/${REPO}/releases/download/${tag}/images.json`) return { status: 200, body: record };
+        if (url === `https://github.com/${REPO}/releases/download/${tag}/SHA256SUMS`) return { status: 200, body: Buffer.from(`${digestOf(record).slice(7)}  images.json\n`) };
+        if (url.startsWith('https://ghcr.io/token?')) return { status: 200, body: Buffer.from('{"token":"anonymous"}') };
+        const asked = /^https:\/\/ghcr\.io\/v2\/620legal\/openadlc\/(service|console)\/(manifests|blobs)\/(.+)$/.exec(url);
+        if (!asked || headers.authorization !== 'Bearer anonymous') return { status: 404, body: Buffer.from('{}') };
+        const [, name, , reference] = asked as unknown as [string, string, string, string];
+        const served = [image(name), bundleManifest(name), bundle(name)].find((one) => digestOf(one) === reference);
+        if (served) return { status: 200, body: served };
+        if (reference === digestOf(image(name)).replace(':', '-')) {
+          return { status: 200, body: Buffer.from(JSON.stringify({ manifests: [{ digest: digestOf(bundleManifest(name)), artifactType: 'application/vnd.dev.sigstore.bundle.v0.3+json' }] })) };
+        }
+        return { status: 404, body: Buffer.from('{}') };
+      },
+    };
+    const checked = await checkedReleaseImages(REPO, { tag, assets: [...Object.values(releaseAssets(tag)), 'images.json'] }, MIRROR, runners);
+    expect(checked).toMatchObject({
+      ok: true,
+      images: { tag, service: `${MIRROR}/620legal/openadlc/service@${digestOf(image('service'))}`, console: `${MIRROR}/620legal/openadlc/console@${digestOf(image('console'))}` },
+    });
+    expect(got.some((call) => call.url.startsWith('https://api.github.com/'))).toBe(false);
+    expect(got.filter((call) => call.url.startsWith('https://ghcr.io/token?')).every((call) => call.url.includes('620legal%2Fopenadlc'))).toBe(true);
+    for (const [n, name] of ['service', 'console'].entries()) {
+      const args = verified[n]!;
+      expect(args[2]).toBe(`oci://ghcr.io/620legal/openadlc/${name}@${digestOf(image(name))}`);
+      expect(args[args.indexOf('--repo') + 1]).toBe('620legal/OpenADLC');
+      expect(args[args.indexOf('--cert-identity') + 1]).toBe('https://github.com/620legal/OpenADLC/.github/workflows/release-build.yml@refs/heads/main');
+      expect(args.at(-1)).toBe(`${bundle(name).toString()}\n`);
     }
   });
 });
 
 describe('the digest a release tag names', () => {
   it('is the hash of the manifest ghcr.io serves under an anonymous token, with no sign-in', async () => {
-    const { runners, got, digest } = releaseWorld({ releases: [{ tag: 'v0.2.0' }] });
-    expect(await releaseDigest(REPO, 'console', 'v0.2.0', runners.get)).toBe(digest('v0.2.0', 'console'));
+    const { runners, got, digest } = releaseWorld({ releases: [{ tag: 'v1.2.0' }] });
+    expect(await releaseDigest(REPO, 'console', 'v1.2.0', runners.get)).toBe(digest('v1.2.0', 'console'));
     expect(got.map((call) => call.url)).toEqual([
-      'https://ghcr.io/token?scope=repository%3A620legal%2Fopenadlc%2Fconsole%3Apull&service=ghcr.io',
-      'https://ghcr.io/v2/620legal/openadlc/console/manifests/v0.2.0',
+      'https://ghcr.io/token?scope=repository%3Aorzelig%2Fopenadlc%2Fconsole%3Apull&service=ghcr.io',
+      'https://ghcr.io/v2/orzelig/openadlc/console/manifests/v1.2.0',
     ]);
     // Nothing of this machine's goes with it: only the token ghcr.io handed out.
     expect(got[0]!.headers).toEqual({});
@@ -1113,8 +1179,8 @@ describe('the digest a release tag names', () => {
   });
 
   it('is refused, saying the packages may not be public yet, when ghcr.io will not show it', async () => {
-    const { runners } = releaseWorld({ releases: [{ tag: 'v0.2.0' }], hidden: ['v0.2.0/console'] });
-    await expect(releaseDigest(REPO, 'console', 'v0.2.0', runners.get)).rejects.toThrow(/ghcr\.io\/620legal\/openadlc\/console:v0\.2\.0[\s\S]*public/);
+    const { runners } = releaseWorld({ releases: [{ tag: 'v1.2.0' }], hidden: ['v1.2.0/console'] });
+    await expect(releaseDigest(REPO, 'console', 'v1.2.0', runners.get)).rejects.toThrow(/ghcr\.io\/orzelig\/openadlc\/console:v1\.2\.0[\s\S]*public/);
   });
 });
 
@@ -1138,6 +1204,8 @@ describe('the repository id a release is held to', () => {
       return { code: 0, stdout: JSON.stringify({ full_name: 'Acme/Fork', id: 77_001 }), stderr: '' };
     };
     expect(await releaseRepositoryPin(REPO, '5', gh)).toEqual({ pin: { id: PROJECT_REPOSITORY_ID, source: 'project' }, firstUse: false });
+    // Settings that still name the project's former name are the project's, not someone else's at that name.
+    expect(await releaseRepositoryPin('620legal/OpenADLC', '5', gh)).toEqual({ pin: { id: PROJECT_REPOSITORY_ID, source: 'project' }, firstUse: false });
     expect(await releaseRepositoryPin('acme/fork', '5', gh)).toEqual({ pin: { id: '5', source: 'module' }, firstUse: false });
     expect(asked).toEqual([]);
     expect(await releaseRepositoryPin('acme/fork', null, gh)).toEqual({ pin: { id: '77001', source: 'first-use' }, firstUse: true });
@@ -1145,10 +1213,10 @@ describe('the repository id a release is held to', () => {
   });
 
   it('is written by configure on a first use, from the release it took', async () => {
-    const fork: World = { releases: [{ tag: 'v0.2.0' }], repo: 'acme/fork' };
+    const fork: World = { releases: [{ tag: 'v1.2.0' }], repo: 'acme/fork' };
     const chosen = await configuredImages({ build: false, region: 'us-central1', projectId: 'example-project', prefix: 'openadlc', repo: 'acme/fork' }, releaseWorld(fork).runners);
     expect(chosen).toMatchObject({ repositoryId: '77001' });
-    expect('said' in chosen && chosen.said.join('\n')).toContain("release_repository_id: 77001, the id v0.2.0's attestations name");
+    expect('said' in chosen && chosen.said.join('\n')).toContain("release_repository_id: 77001, the id v1.2.0's attestations name");
     // With the id set, nothing more is written, and a release made elsewhere is refused.
     const kept = await configuredImages({ build: false, region: 'us-central1', projectId: 'example-project', prefix: 'openadlc', repo: 'acme/fork', repoId: '77001' }, releaseWorld({ ...fork, certificateId: '999001' }).runners);
     expect(kept.images).toBeNull();
@@ -1160,56 +1228,56 @@ describe('the release images configure takes', () => {
   it('are the newest release whose images’ attestations check out, as mirror digests', async () => {
     const { runners, verified, mirrored, digest } = releaseWorld({
       releases: [
-        { tag: 'v0.1.0' },
-        { tag: 'v0.4.0', assets: ['SHA256SUMS'] },
-        { tag: 'v0.3.0', draft: true },
-        { tag: 'v0.2.1', immutable: false },
-        { tag: 'v0.2.0' },
+        { tag: 'v1.1.0' },
+        { tag: 'v1.4.0', assets: ['SHA256SUMS'] },
+        { tag: 'v1.3.0', draft: true },
+        { tag: 'v1.2.1', immutable: false },
+        { tag: 'v1.2.0' },
       ],
-      refused: { 'v0.2.0/console': 'verifying with issuer "sigstore.dev": no matching attestation' },
+      refused: { 'v1.2.0/console': 'verifying with issuer "sigstore.dev": no matching attestation' },
     });
     const chosen = await newestReleaseImages(REPO, MIRROR, runners);
     expect(chosen.images).toEqual({
-      tag: 'v0.1.0',
-      commit: commitOf('v0.1.0'),
-      service: mirrored('v0.1.0', 'service'),
-      console: mirrored('v0.1.0', 'console'),
+      tag: 'v1.1.0',
+      commit: commitOf('v1.1.0'),
+      service: mirrored('v1.1.0', 'service'),
+      console: mirrored('v1.1.0', 'console'),
     });
-    // v0.2.0 was tried first and passed over for its console image, and said.
-    expect('passedOver' in chosen && chosen.passedOver.join('\n')).toMatch(/v0\.2\.0[\s\S]*console[\s\S]*no matching attestation/);
+    // v1.2.0 was tried first and passed over for its console image, and said.
+    expect('passedOver' in chosen && chosen.passedOver.join('\n')).toMatch(/v1\.2\.0[\s\S]*console[\s\S]*no matching attestation/);
     // Each image was checked with the contract's arguments, against the API's bundles, and --format json.
-    expect(verified.map((args) => args[2])).toContain(`oci://ghcr.io/620legal/openadlc/console@${digest('v0.1.0', 'console')}`);
+    expect(verified.map((args) => args[2])).toContain(`oci://ghcr.io/orzelig/openadlc/console@${digest('v1.1.0', 'console')}`);
     for (const args of verified) expect(args.slice(-2)).toEqual(['--format', 'json']);
   });
 
   it('take a release that recorded its digests by them, and say a tag of it pushed again since', async () => {
-    const { runners, verified, mirrored, digest, again, got } = releaseWorld({ releases: [{ tag: 'v0.2.0' }], recorded: ['v0.2.0'], retagged: ['v0.2.0/console'] });
+    const { runners, verified, mirrored, digest, again, got } = releaseWorld({ releases: [{ tag: 'v1.2.0' }], recorded: ['v1.2.0'], retagged: ['v1.2.0/console'] });
     const chosen = await configuredImages({ build: false, region: 'us-central1', projectId: 'example-project', prefix: 'openadlc', repo: REPO }, runners);
-    expect(chosen.images).toMatchObject({ bridgeImage: mirrored('v0.2.0', 'service'), hostdImage: mirrored('v0.2.0', 'service'), consoleImage: mirrored('v0.2.0', 'console') });
+    expect(chosen.images).toMatchObject({ bridgeImage: mirrored('v1.2.0', 'service'), hostdImage: mirrored('v1.2.0', 'service'), consoleImage: mirrored('v1.2.0', 'console') });
     expect('said' in chosen && chosen.said.join('\n')).toContain(
-      `ghcr.io/620legal/openadlc/console:v0.2.0 names ${again('v0.2.0', 'console')} now, not ${digest('v0.2.0', 'console')}, the digest v0.2.0 recorded`,
+      `ghcr.io/orzelig/openadlc/console:v1.2.0 names ${again('v1.2.0', 'console')} now, not ${digest('v1.2.0', 'console')}, the digest v1.2.0 recorded`,
     );
     // Checked, and found at ghcr.io, by the digests the release recorded; the image the tag names now is never checked.
-    expect(verified.map((args) => args[2])).toEqual([`oci://ghcr.io/620legal/openadlc/service@${digest('v0.2.0', 'service')}`, `oci://ghcr.io/620legal/openadlc/console@${digest('v0.2.0', 'console')}`]);
-    expect(got.map((call) => call.url)).toContain(`https://ghcr.io/v2/620legal/openadlc/console/manifests/${digest('v0.2.0', 'console')}`);
+    expect(verified.map((args) => args[2])).toEqual([`oci://ghcr.io/orzelig/openadlc/service@${digest('v1.2.0', 'service')}`, `oci://ghcr.io/orzelig/openadlc/console@${digest('v1.2.0', 'console')}`]);
+    expect(got.map((call) => call.url)).toContain(`https://ghcr.io/v2/orzelig/openadlc/console/manifests/${digest('v1.2.0', 'console')}`);
     // The record is the release's own two files, asked for with nothing of this machine's.
     const files = got.filter((call) => call.url.startsWith('https://github.com/'));
-    expect(files.map((call) => call.url)).toEqual(['SHA256SUMS', 'images.json'].map((name) => `https://github.com/${REPO}/releases/download/v0.2.0/${name}`));
+    expect(files.map((call) => call.url)).toEqual(['SHA256SUMS', 'images.json'].map((name) => `https://github.com/${REPO}/releases/download/v1.2.0/${name}`));
     for (const call of files) expect(call.headers).toEqual({});
   });
 
   it('refuse a release whose recorded digests cannot be read or pulled, rather than take its tags', async () => {
-    const unserved = await checkedReleaseImages(REPO, { tag: 'v0.2.0', assets: [...Object.values(releaseAssets('v0.2.0')), 'images.json'] }, MIRROR, releaseWorld({ releases: [{ tag: 'v0.2.0' }], recorded: ['v0.2.0'], unserved: ['v0.2.0'] }).runners);
-    expect(!unserved.ok && unserved.reason).toBe("could not read the digests v0.2.0 recorded of its images: could not download v0.2.0's images.json (HTTP 404)");
-    const { runners, verified, digest } = releaseWorld({ releases: [{ tag: 'v0.2.0' }], recorded: ['v0.2.0'], deleted: ['v0.2.0/console'] });
-    const deleted = await checkedReleaseImages(REPO, { tag: 'v0.2.0', assets: [...Object.values(releaseAssets('v0.2.0')), 'images.json'] }, MIRROR, runners);
-    expect(!deleted.ok && deleted.reason).toMatch(new RegExp(`^console: ghcr\\.io/620legal/openadlc/console@${digest('v0.2.0', 'console')}, the digest v0\\.2\\.0 recorded, cannot be pulled: ghcr\\.io did not show .*HTTP 404`));
-    expect(verified.map((args) => args[2])).toEqual([`oci://ghcr.io/620legal/openadlc/service@${digest('v0.2.0', 'service')}`]);
+    const unserved = await checkedReleaseImages(REPO, { tag: 'v1.2.0', assets: [...Object.values(releaseAssets('v1.2.0')), 'images.json'] }, MIRROR, releaseWorld({ releases: [{ tag: 'v1.2.0' }], recorded: ['v1.2.0'], unserved: ['v1.2.0'] }).runners);
+    expect(!unserved.ok && unserved.reason).toBe("could not read the digests v1.2.0 recorded of its images: could not download v1.2.0's images.json (HTTP 404)");
+    const { runners, verified, digest } = releaseWorld({ releases: [{ tag: 'v1.2.0' }], recorded: ['v1.2.0'], deleted: ['v1.2.0/console'] });
+    const deleted = await checkedReleaseImages(REPO, { tag: 'v1.2.0', assets: [...Object.values(releaseAssets('v1.2.0')), 'images.json'] }, MIRROR, runners);
+    expect(!deleted.ok && deleted.reason).toMatch(new RegExp(`^console: ghcr\\.io/orzelig/openadlc/console@${digest('v1.2.0', 'console')}, the digest v1\\.2\\.0 recorded, cannot be pulled: ghcr\\.io did not show .*HTTP 404`));
+    expect(verified.map((args) => args[2])).toEqual([`oci://ghcr.io/orzelig/openadlc/service@${digest('v1.2.0', 'service')}`]);
   });
 
   it('read the attestations from GitHub’s API with no sign-in, and leave no bundle file behind', async () => {
-    const { runners, got, verified } = releaseWorld({ releases: [{ tag: 'v0.2.0' }] });
-    const checked = await checkedReleaseImages(REPO, unrecorded('v0.2.0'), MIRROR, runners);
+    const { runners, got, verified } = releaseWorld({ releases: [{ tag: 'v1.2.0' }] });
+    const checked = await checkedReleaseImages(REPO, unrecorded('v1.2.0'), MIRROR, runners);
     expect(checked.ok).toBe(true);
     const asked = got.filter((call) => call.url.startsWith('https://api.github.com/'));
     expect(asked).toHaveLength(2);
@@ -1218,35 +1286,35 @@ describe('the release images configure takes', () => {
   });
 
   it('refuses an image GitHub has no attestation for', async () => {
-    const { runners, verified } = releaseWorld({ releases: [{ tag: 'v0.2.0' }], unattested: ['v0.2.0/service'] });
-    const checked = await checkedReleaseImages(REPO, unrecorded('v0.2.0'), MIRROR, runners);
+    const { runners, verified } = releaseWorld({ releases: [{ tag: 'v1.2.0' }], unattested: ['v1.2.0/service'] });
+    const checked = await checkedReleaseImages(REPO, unrecorded('v1.2.0'), MIRROR, runners);
     expect(!checked.ok && checked.reason).toMatch(/service[\s\S]*no attestation/);
     expect(verified).toEqual([]);
   });
 
   it('refuses an image whose attestation came from a run the tag’s push did not start', async () => {
-    const { runners } = releaseWorld({ releases: [{ tag: 'v0.2.0' }], dispatched: ['v0.2.0/console'] });
-    const checked = await checkedReleaseImages(REPO, unrecorded('v0.2.0'), MIRROR, runners);
+    const { runners } = releaseWorld({ releases: [{ tag: 'v1.2.0' }], dispatched: ['v1.2.0/console'] });
+    const checked = await checkedReleaseImages(REPO, unrecorded('v1.2.0'), MIRROR, runners);
     expect(checked.ok).toBe(false);
     expect(!checked.ok && checked.reason).toMatch(/console[\s\S]*workflow_dispatch/);
   });
 
   it('are none, with every reason, when no release checks out', async () => {
-    const { runners } = releaseWorld({ releases: [{ tag: 'v0.2.0' }], hidden: ['v0.2.0/service'] });
+    const { runners } = releaseWorld({ releases: [{ tag: 'v1.2.0' }], hidden: ['v1.2.0/service'] });
     const chosen = await newestReleaseImages(REPO, MIRROR, runners);
     expect(chosen.images).toBeNull();
-    expect('reasons' in chosen && chosen.reasons.join('\n')).toMatch(/v0\.2\.0[\s\S]*public/);
-    const none = await newestReleaseImages(REPO, MIRROR, releaseWorld({ releases: [{ tag: 'v0.2.0', immutable: false }] }).runners);
-    expect('reasons' in none && none.reasons.join('\n')).toMatch(/v0\.2\.0[\s\S]*immutable/);
+    expect('reasons' in chosen && chosen.reasons.join('\n')).toMatch(/v1\.2\.0[\s\S]*public/);
+    const none = await newestReleaseImages(REPO, MIRROR, releaseWorld({ releases: [{ tag: 'v1.2.0', immutable: false }] }).runners);
+    expect('reasons' in none && none.reasons.join('\n')).toMatch(/v1\.2\.0[\s\S]*immutable/);
   });
 
   it('write the release’s service image for the bridge and for hostd, and its console image', async () => {
-    const { runners, mirrored } = releaseWorld({ releases: [{ tag: 'v0.2.0' }] });
+    const { runners, mirrored } = releaseWorld({ releases: [{ tag: 'v1.2.0' }] });
     const chosen = await configuredImages({ build: false, region: 'us-central1', projectId: 'example-project', prefix: 'openadlc', repo: REPO }, runners);
     expect(chosen.images).toEqual({
-      bridgeImage: mirrored('v0.2.0', 'service'),
-      hostdImage: mirrored('v0.2.0', 'service'),
-      consoleImage: mirrored('v0.2.0', 'console'),
+      bridgeImage: mirrored('v1.2.0', 'service'),
+      hostdImage: mirrored('v1.2.0', 'service'),
+      consoleImage: mirrored('v1.2.0', 'console'),
       // A release holds no bot image (it has Claude Code in it): the install
       // builds its own, under the name install.sh's Cloud Build pushes.
       botImage: cloudBuildImages('us-central1', 'example-project').botImage,
@@ -1255,19 +1323,19 @@ describe('the release images configure takes', () => {
   });
 
   it('keep the bot image an install already has, whatever else they take', async () => {
-    const { runners, mirrored } = releaseWorld({ releases: [{ tag: 'v0.2.0' }] });
+    const { runners, mirrored } = releaseWorld({ releases: [{ tag: 'v1.2.0' }] });
     const existing = { bot_image: 'europe-docker.pkg.dev/p/openadlc/bot:2026-09-21' };
     const chosen = await configuredImages({ build: false, existing, region: 'us-central1', projectId: 'example-project', prefix: 'openadlc', repo: REPO }, runners);
     expect(chosen.images).toEqual({
-      bridgeImage: mirrored('v0.2.0', 'service'),
-      hostdImage: mirrored('v0.2.0', 'service'),
-      consoleImage: mirrored('v0.2.0', 'console'),
+      bridgeImage: mirrored('v1.2.0', 'service'),
+      hostdImage: mirrored('v1.2.0', 'service'),
+      consoleImage: mirrored('v1.2.0', 'console'),
       botImage: 'europe-docker.pkg.dev/p/openadlc/bot:2026-09-21',
     });
   });
 
   it('are the install’s own registry’s with --build, as install.sh --build pushes them, asking GitHub nothing', async () => {
-    const { runners, gh } = releaseWorld({ releases: [{ tag: 'v0.2.0' }] });
+    const { runners, gh } = releaseWorld({ releases: [{ tag: 'v1.2.0' }] });
     const chosen = await configuredImages({ build: true, region: 'us-central1', projectId: 'example-project', prefix: 'openadlc', repo: REPO }, runners);
     expect(chosen.images).toEqual(cloudBuildImages('us-central1', 'example-project'));
     expect(cloudBuildImages('us-central1', 'example-project')).toEqual({
@@ -1280,7 +1348,7 @@ describe('the release images configure takes', () => {
   });
 
   it.each([false, true])('are the ones an install already has, with --build %s too, which only an update moves', async (build) => {
-    const { runners, gh } = releaseWorld({ releases: [{ tag: 'v0.2.0' }] });
+    const { runners, gh } = releaseWorld({ releases: [{ tag: 'v1.2.0' }] });
     const existing = { bridge_image: 'a', console_image: 'b', hostd_image: 'c', bot_image: 'd' };
     const chosen = await configuredImages({ build, existing, region: 'us-central1', projectId: 'example-project', prefix: 'openadlc', repo: REPO }, runners);
     expect(chosen.images).toEqual({ bridgeImage: 'a', consoleImage: 'b', hostdImage: 'c', botImage: 'd' });
@@ -1297,24 +1365,24 @@ describe('the release an update takes', () => {
     assets: extra.assets ?? Object.values(releaseAssets(tag)),
     immutable: extra.immutable ?? true,
   });
-  const takeable = ['v0.4.0', 'v0.3.0', 'v0.2.0', 'v0.1.0'].map((tag) => published(tag));
+  const takeable = ['v1.4.0', 'v1.3.0', 'v1.2.0', 'v1.1.0'].map((tag) => published(tag));
 
   it('is the next one after the release the install runs, never a later one', () => {
-    expect(chooseUpdate('v0.2.0', takeable)).toEqual({ take: 'v0.3.0', skips: [] });
+    expect(chooseUpdate('v1.2.0', takeable)).toEqual({ take: 'v1.3.0', skips: [] });
   });
 
   it('is none when the install runs the newest', () => {
-    expect(chooseUpdate('v0.4.0', takeable)).toMatchObject({ code: 0, stop: expect.stringContaining('newest') });
+    expect(chooseUpdate('v1.4.0', takeable)).toMatchObject({ code: 0, stop: expect.stringContaining('newest') });
   });
 
   it('is the one --release names, saying which it skips', () => {
-    expect(chooseUpdate('v0.1.0', takeable, 'v0.4.0')).toEqual({ take: 'v0.4.0', skips: ['v0.2.0', 'v0.3.0'] });
+    expect(chooseUpdate('v1.1.0', takeable, 'v1.4.0')).toEqual({ take: 'v1.4.0', skips: ['v1.2.0', 'v1.3.0'] });
     // The same release again puts each part not on it back on it.
-    expect(chooseUpdate('v0.2.0', takeable, 'v0.2.0')).toEqual({ take: 'v0.2.0', skips: [] });
+    expect(chooseUpdate('v1.2.0', takeable, 'v1.2.0')).toEqual({ take: 'v1.2.0', skips: [] });
   });
 
   it('never goes back, since migrations only go forward', () => {
-    const back = chooseUpdate('v0.3.0', takeable, 'v0.2.0');
+    const back = chooseUpdate('v1.3.0', takeable, 'v1.2.0');
     expect(back).toMatchObject({ code: 1 });
     expect('stop' in back && back.stop).toMatch(/forward/);
   });
@@ -1323,26 +1391,26 @@ describe('the release an update takes', () => {
     const unknown = chooseUpdate(null, takeable);
     expect(unknown).toMatchObject({ code: 1 });
     expect('stop' in unknown && unknown.stop).toContain('--release');
-    expect(chooseUpdate(null, takeable, 'v0.3.0')).toEqual({ take: 'v0.3.0', skips: [] });
+    expect(chooseUpdate(null, takeable, 'v1.3.0')).toEqual({ take: 'v1.3.0', skips: [] });
   });
 
   it('refuses a --release that is no version tag, or no release it can take', () => {
-    expect(chooseUpdate('v0.1.0', takeable, 'latest')).toMatchObject({ code: 2 });
-    expect(chooseUpdate('v0.1.0', takeable, '')).toMatchObject({ code: 2 });
-    expect(chooseUpdate('v0.1.0', takeable, 'v0.9.0')).toMatchObject({ code: 1 });
+    expect(chooseUpdate('v1.1.0', takeable, 'latest')).toMatchObject({ code: 2 });
+    expect(chooseUpdate('v1.1.0', takeable, '')).toMatchObject({ code: 2 });
+    expect(chooseUpdate('v1.1.0', takeable, 'v1.9.0')).toMatchObject({ code: 1 });
   });
 
   it('stops at a next release it cannot take, as the bridge does, rather than take the one after it', () => {
-    for (const next of [published('v0.2.0', { immutable: false }), published('v0.2.0', { assets: [] })]) {
-      const releases = [published('v0.3.0'), next, published('v0.1.0')];
-      const choice = chooseUpdate('v0.1.0', releases);
+    for (const next of [published('v1.2.0', { immutable: false }), published('v1.2.0', { assets: [] })]) {
+      const releases = [published('v1.3.0'), next, published('v1.1.0')];
+      const choice = chooseUpdate('v1.1.0', releases);
       expect(choice).toMatchObject({ code: 1 });
-      expect('stop' in choice && choice.stop).toMatch(/^the next release, v0\.2\.0, is .*so it stays on v0\.1\.0 and takes no later one: roll it past v0\.2\.0 by hand with openadlc cloud update --release <tag>/);
+      expect('stop' in choice && choice.stop).toMatch(/^the next release, v1\.2\.0, is .*so it stays on v1\.1\.0 and takes no later one: roll it past v1\.2\.0 by hand with openadlc cloud update --release <tag>/);
       // Named, a later one is still taken, saying what it skips.
-      expect(chooseUpdate('v0.1.0', releases, 'v0.3.0')).toEqual({ take: 'v0.3.0', skips: ['v0.2.0'] });
+      expect(chooseUpdate('v1.1.0', releases, 'v1.3.0')).toEqual({ take: 'v1.3.0', skips: ['v1.2.0'] });
     }
     // A draft is no release at all, and is not waited for.
-    expect(chooseUpdate('v0.1.0', [published('v0.3.0'), { ...published('v0.2.0'), draft: true }, published('v0.1.0')])).toEqual({ take: 'v0.3.0', skips: [] });
+    expect(chooseUpdate('v1.1.0', [published('v1.3.0'), { ...published('v1.2.0'), draft: true }, published('v1.1.0')])).toEqual({ take: 'v1.3.0', skips: [] });
   });
 });
 
@@ -1421,8 +1489,8 @@ describe('openadlc cloud update', () => {
     return { ...released, runners, ran, printed, saved };
   }
 
-  const world: World = { releases: [{ tag: 'v0.1.0' }, { tag: 'v0.2.0' }, { tag: 'v0.3.0' }] };
-  const v010 = () => releaseWorld(world).mirrored('v0.1.0', 'service');
+  const world: World = { releases: [{ tag: 'v1.1.0' }, { tag: 'v1.2.0' }, { tag: 'v1.3.0' }] };
+  const v010 = () => releaseWorld(world).mirrored('v1.1.0', 'service');
 
   it('checks the mirror and the host’s unit, then rolls the console, then hostd, then the bridge, last; never the bot image', async () => {
     const { runners, ran, printed, mirrored } = install(world, v010());
@@ -1430,15 +1498,15 @@ describe('openadlc cloud update', () => {
     expect(ran.map((one) => one.step)).toEqual(['check', 'console', 'host', 'bridge']);
     expect(ran[0]!.args).toEqual(['compute', 'ssh', 'openadlc-host-1', '--zone', 'us-central1-b', '--project', 'example-project', '--tunnel-through-iap', '--', hostCheck]);
     const where = ['--region', 'us-central1', '--project', 'example-project', '--quiet'];
-    expect(ran[1]).toEqual({ step: 'console', command: 'gcloud', args: ['run', 'services', 'update', 'openadlc-console', '--image', mirrored('v0.2.0', 'console'), ...where] });
-    expect(ran[3]).toEqual({ step: 'bridge', command: 'gcloud', args: ['run', 'services', 'update', 'openadlc-bridge', '--image', mirrored('v0.2.0', 'service'), ...where] });
+    expect(ran[1]).toEqual({ step: 'console', command: 'gcloud', args: ['run', 'services', 'update', 'openadlc-console', '--image', mirrored('v1.2.0', 'console'), ...where] });
+    expect(ran[3]).toEqual({ step: 'bridge', command: 'gcloud', args: ['run', 'services', 'update', 'openadlc-bridge', '--image', mirrored('v1.2.0', 'service'), ...where] });
     const host = ran[2]!.args;
     expect(host.slice(0, -1)).toEqual(['compute', 'ssh', 'openadlc-host-1', '--zone', 'us-central1-b', '--project', 'example-project', '--tunnel-through-iap', '--']);
     // One whole command for each set of the host's names, and nothing root
     // runs is expanded.
     const branches = /^if test -x \/etc\/openadlc\/hostd-image\.sh; then (sudo sh -c "[^"$`\\]*"); else (sudo sh -c "[^"$`\\]*"); fi$/.exec(host.at(-1) ?? '');
     expect(branches).not.toBeNull();
-    const service = mirrored('v0.2.0', 'service');
+    const service = mirrored('v1.2.0', 'service');
     for (const [remote, dir, unit] of [
       [branches![1]!, '/var/lib/openadlc', 'openadlc-hostd'],
       [branches![2]!, '/var/lib/fleet', 'fleet-hostd'],
@@ -1455,33 +1523,33 @@ describe('openadlc cloud update', () => {
     // The bot image is the host's own, which its weekly engine update moves.
     expect(ran.flatMap((one) => one.args).join(' ')).not.toContain('/bot');
     const said = printed.join('\n');
-    expect(said).toContain('v0.1.0');
-    expect(said).toMatch(/runs v0\.2\.0/);
+    expect(said).toContain('v1.1.0');
+    expect(said).toMatch(/runs v1\.2\.0/);
     // One at a time: the release after it is for the next run.
-    expect(said).toContain('v0.3.0');
+    expect(said).toContain('v1.3.0');
   });
 
   it('writes what it rolled into the settings, and saves them to the bucket, so an apply or a new service takes the release', async () => {
     const { runners, saved, mirrored } = install(world, v010());
     expect(await updateCommand(settings, undefined, runners)).toBe(0);
     expect(saved).toEqual([
-      { ...settings, console_image: mirrored('v0.2.0', 'console'), hostd_image: mirrored('v0.2.0', 'service'), bridge_image: mirrored('v0.2.0', 'service') },
+      { ...settings, console_image: mirrored('v1.2.0', 'console'), hostd_image: mirrored('v1.2.0', 'service'), bridge_image: mirrored('v1.2.0', 'service') },
     ]);
   });
 
   it('on the first update from a repository with no id set, holds the release to GitHub’s id for it and writes that id into the settings', async () => {
     const fork: World = { ...world, repo: 'acme/fork' };
     const forked = { ...settings, release_repository: 'acme/fork' };
-    const { runners, saved, mirrored } = install(fork, releaseWorld(fork).mirrored('v0.1.0', 'service'));
+    const { runners, saved, mirrored } = install(fork, releaseWorld(fork).mirrored('v1.1.0', 'service'));
     expect(await updateCommand(forked, undefined, runners)).toBe(0);
     expect(saved).toEqual([
-      { ...forked, console_image: mirrored('v0.2.0', 'console'), hostd_image: mirrored('v0.2.0', 'service'), bridge_image: mirrored('v0.2.0', 'service'), release_repository_id: '77001' },
+      { ...forked, console_image: mirrored('v1.2.0', 'console'), hostd_image: mirrored('v1.2.0', 'service'), bridge_image: mirrored('v1.2.0', 'service'), release_repository_id: '77001' },
     ]);
   });
 
   it('refuses a release made in another repository than the settings’ id, naming both, and rolls nothing', async () => {
     const fork: World = { ...world, repo: 'acme/fork', certificateId: '999001' };
-    const { runners, ran, saved, printed } = install(fork, releaseWorld(fork).mirrored('v0.1.0', 'service'));
+    const { runners, ran, saved, printed } = install(fork, releaseWorld(fork).mirrored('v1.1.0', 'service'));
     expect(await updateCommand({ ...settings, release_repository: 'acme/fork', release_repository_id: '77001' }, undefined, runners)).toBe(1);
     expect(ran).toEqual([]);
     expect(saved).toEqual([]);
@@ -1492,24 +1560,24 @@ describe('openadlc cloud update', () => {
     const { runners, ran, printed } = install({ ...world, certificateId: '999001' }, v010());
     expect(await updateCommand(settings, undefined, runners)).toBe(1);
     expect(ran).toEqual([]);
-    expect(printed.join('\n')).toMatch(/made in repository id 999001, and 620legal\/OpenADLC is expected to be repository id 1408842359/);
+    expect(printed.join('\n')).toMatch(/made in repository id 999001, and orzelig\/OpenADLC is expected to be repository id 1408842359/);
   });
 
   it('refuses to start a first use from a name GitHub calls something else, since a move and a namesake look alike', async () => {
     const fork: World = { ...world, repo: 'acme/fork', github: { full_name: 'other/fork', id: 77_001 } };
-    const { runners, ran, printed } = install(fork, releaseWorld(fork).mirrored('v0.1.0', 'service'));
+    const { runners, ran, printed } = install(fork, releaseWorld(fork).mirrored('v1.1.0', 'service'));
     expect(await updateCommand({ ...settings, release_repository: 'acme/fork' }, undefined, runners)).toBe(1);
     expect(ran).toEqual([]);
     expect(printed.join('\n')).toMatch(/names acme\/fork, which GitHub calls other\/fork.*release_repository_id/);
   });
 
   it('refuses to skip a release whose images do not check out, and rolls nothing', async () => {
-    const { runners, ran, printed, saved } = install({ ...world, refused: { 'v0.2.0/console': 'no matching attestation' } }, v010());
+    const { runners, ran, printed, saved } = install({ ...world, refused: { 'v1.2.0/console': 'no matching attestation' } }, v010());
     expect(await updateCommand(settings, undefined, runners)).toBe(1);
     expect(ran).toEqual([]);
     expect(saved).toEqual([]);
     const said = printed.join('\n');
-    expect(said).toContain('v0.2.0');
+    expect(said).toContain('v1.2.0');
     expect(said).toContain('no matching attestation');
     expect(said).toMatch(/migrat/);
     expect(said).toContain('--release');
@@ -1520,12 +1588,12 @@ describe('openadlc cloud update', () => {
     expect(await updateCommand(settings, undefined, runners)).toBe(1);
     expect(ran.map((one) => one.step)).toEqual(['check', 'console', 'host']);
     const said = printed.join('\n');
-    expect(said).toMatch(/console runs v0\.2\.0/);
-    expect(said).toContain(`gcloud run services update openadlc-bridge --image ${mirrored('v0.2.0', 'service')} --region us-central1 --project example-project --quiet`);
+    expect(said).toMatch(/console runs v1\.2\.0/);
+    expect(said).toContain(`gcloud run services update openadlc-bridge --image ${mirrored('v1.2.0', 'service')} --region us-central1 --project example-project --quiet`);
     expect(said).toContain("gcloud compute ssh openadlc-host-1 --zone us-central1-b --project example-project --tunnel-through-iap -- 'if test -x /etc/openadlc/hostd-image.sh; then sudo sh -c \"");
     expect(said).toContain('then sudo journalctl -u openadlc-hostd -n 200 --no-pager; else sudo journalctl -u fleet-hostd -n 200 --no-pager; fi');
     expect(said).toContain('openadlc cloud update');
-    expect(saved).toEqual([{ ...settings, console_image: mirrored('v0.2.0', 'console') }]);
+    expect(saved).toEqual([{ ...settings, console_image: mirrored('v1.2.0', 'console') }]);
   });
 
   it.each([
@@ -1555,60 +1623,60 @@ describe('openadlc cloud update', () => {
     vi.restoreAllMocks();
 
     const named = install(world, built);
-    expect(await updateCommand(settings, 'v0.1.0', named.runners)).toBe(0);
+    expect(await updateCommand(settings, 'v1.1.0', named.runners)).toBe(0);
     expect(named.ran.map((one) => one.step)).toEqual(['check', 'console', 'host', 'bridge']);
   });
 
   it('stops with nothing rolled, --release or not, when it cannot tell which release the bridge runs', async () => {
     // ghcr.io not answering is not "no release": with --release it would
     // have let an older release, or a skip, through unchecked.
-    for (const wanted of [undefined, 'v0.1.0']) {
-      const offline = install({ ...world, offline: true }, releaseWorld(world).mirrored('v0.2.0', 'service'));
+    for (const wanted of [undefined, 'v1.1.0']) {
+      const offline = install({ ...world, offline: true }, releaseWorld(world).mirrored('v1.2.0', 'service'));
       expect(await updateCommand(settings, wanted, offline.runners)).toBe(1);
       expect(offline.ran).toEqual([]);
       expect(offline.printed.join('\n')).toContain('could not reach ghcr.io');
       vi.restoreAllMocks();
     }
     // Nor is a release image no takeable release has.
-    const stray = install(world, `${MIRROR}/620legal/openadlc/service@${sha('e')}`);
-    expect(await updateCommand(settings, 'v0.1.0', stray.runners)).toBe(1);
+    const stray = install(world, `${MIRROR}/orzelig/openadlc/service@${sha('e')}`);
+    expect(await updateCommand(settings, 'v1.1.0', stray.runners)).toBe(1);
     expect(stray.ran).toEqual([]);
     expect(stray.printed.join('\n')).toMatch(/goes back|skips/);
   });
 
   it('rolls the digests a release recorded, saying a tag of it pushed again since by both digests', async () => {
-    // v0.1.0, which the install runs, is from before releases recorded them; v0.2.0 is after, and its console tag was pushed again.
-    const moved: World = { ...world, recorded: ['v0.2.0'], retagged: ['v0.2.0/console'] };
+    // v1.1.0, which the install runs, is from before releases recorded them; v1.2.0 is after, and its console tag was pushed again.
+    const moved: World = { ...world, recorded: ['v1.2.0'], retagged: ['v1.2.0/console'] };
     const { runners, ran, printed, saved, mirrored, digest, again } = install(moved, v010());
     expect(await updateCommand(settings, undefined, runners)).toBe(0);
     expect(ran.map((one) => one.step)).toEqual(['check', 'console', 'host', 'bridge']);
-    expect(ran[1]!.args).toContain(mirrored('v0.2.0', 'console'));
-    expect(saved).toEqual([{ ...settings, console_image: mirrored('v0.2.0', 'console'), hostd_image: mirrored('v0.2.0', 'service'), bridge_image: mirrored('v0.2.0', 'service') }]);
+    expect(ran[1]!.args).toContain(mirrored('v1.2.0', 'console'));
+    expect(saved).toEqual([{ ...settings, console_image: mirrored('v1.2.0', 'console'), hostd_image: mirrored('v1.2.0', 'service'), bridge_image: mirrored('v1.2.0', 'service') }]);
     expect(printed.join('\n')).toContain(
-      `ghcr.io/620legal/openadlc/console:v0.2.0 names ${again('v0.2.0', 'console')} now, not ${digest('v0.2.0', 'console')}, the digest v0.2.0 recorded: the tag was pushed again since the release, and the recorded digest is the one taken`,
+      `ghcr.io/orzelig/openadlc/console:v1.2.0 names ${again('v1.2.0', 'console')} now, not ${digest('v1.2.0', 'console')}, the digest v1.2.0 recorded: the tag was pushed again since the release, and the recorded digest is the one taken`,
     );
   });
 
   it('finds the release the install runs by the digest it recorded, with its tag pushed again since', async () => {
-    const moved: World = { ...world, recorded: ['v0.1.0', 'v0.2.0'], retagged: ['v0.1.0/service'] };
+    const moved: World = { ...world, recorded: ['v1.1.0', 'v1.2.0'], retagged: ['v1.1.0/service'] };
     const { runners, ran, printed } = install(moved, v010());
     expect(await updateCommand(settings, undefined, runners)).toBe(0);
-    expect(printed.join('\n')).toContain('the install runs v0.1.0');
+    expect(printed.join('\n')).toContain('the install runs v1.1.0');
     expect(ran.map((one) => one.step)).toEqual(['check', 'console', 'host', 'bridge']);
   });
 
   it('finds the release the install runs a page or more down the list', async () => {
-    // v0.3.0 and v0.2.0, then 98 drafts: v0.1.0 is the first of page 2.
-    const paged: World = { releases: [{ tag: 'v0.3.0' }, { tag: 'v0.2.0' }, ...Array.from({ length: 98 }, (_, n) => ({ tag: `v9.${n}.0`, draft: true })), { tag: 'v0.1.0' }] };
-    const { runners, ran, printed, gh } = install(paged, releaseWorld(paged).mirrored('v0.1.0', 'service'));
+    // v1.3.0 and v1.2.0, then 98 drafts: v1.1.0 is the first of page 2.
+    const paged: World = { releases: [{ tag: 'v1.3.0' }, { tag: 'v1.2.0' }, ...Array.from({ length: 98 }, (_, n) => ({ tag: `v9.${n}.0`, draft: true })), { tag: 'v1.1.0' }] };
+    const { runners, ran, printed, gh } = install(paged, releaseWorld(paged).mirrored('v1.1.0', 'service'));
     expect(await updateCommand(settings, undefined, runners)).toBe(0);
-    expect(printed.join('\n')).toContain('the install runs v0.1.0');
+    expect(printed.join('\n')).toContain('the install runs v1.1.0');
     expect(ran.map((one) => one.step)).toEqual(['check', 'console', 'host', 'bridge']);
     expect(gh.filter((args) => args[1]?.includes('/releases?')).map((args) => args[1])).toEqual([`repos/${REPO}/releases?per_page=100`, `repos/${REPO}/releases?per_page=100&page=2`]);
   });
 
   it('does nothing on the newest release', async () => {
-    const { runners, ran, printed } = install(world, releaseWorld(world).mirrored('v0.3.0', 'service'));
+    const { runners, ran, printed } = install(world, releaseWorld(world).mirrored('v1.3.0', 'service'));
     expect(await updateCommand(settings, undefined, runners)).toBe(0);
     expect(ran).toEqual([]);
     expect(printed.join('\n')).toContain('newest');
@@ -1616,17 +1684,17 @@ describe('openadlc cloud update', () => {
 
   it('rolls only what is not on the release already, so running it again after a stop restarts hostd only when it must', async () => {
     const at = releaseWorld(world).mirrored;
-    // Stopped at the host: the console is on v0.2.0, hostd and the bridge are not.
-    const host = install(world, v010(), { consoleOn: at('v0.2.0', 'console'), hostStarted: at('v0.1.0', 'service') });
-    expect(await updateCommand(settings, 'v0.2.0', host.runners)).toBe(0);
+    // Stopped at the host: the console is on v1.2.0, hostd and the bridge are not.
+    const host = install(world, v010(), { consoleOn: at('v1.2.0', 'console'), hostStarted: at('v1.1.0', 'service') });
+    expect(await updateCommand(settings, 'v1.2.0', host.runners)).toBe(0);
     expect(host.ran.map((one) => one.step)).toEqual(['check', 'host', 'bridge']);
-    expect(host.printed.join('\n')).toContain('the console: already on v0.2.0, left as it is');
-    expect(host.saved).toEqual([{ ...settings, console_image: at('v0.2.0', 'console'), hostd_image: at('v0.2.0', 'service'), bridge_image: at('v0.2.0', 'service') }]);
+    expect(host.printed.join('\n')).toContain('the console: already on v1.2.0, left as it is');
+    expect(host.saved).toEqual([{ ...settings, console_image: at('v1.2.0', 'console'), hostd_image: at('v1.2.0', 'service'), bridge_image: at('v1.2.0', 'service') }]);
     vi.restoreAllMocks();
 
     // Stopped at the bridge: hostd is left running, and its tasks with it.
-    const bridge = install(world, v010(), { consoleOn: at('v0.2.0', 'console'), hostStarted: at('v0.2.0', 'service') });
-    expect(await updateCommand(settings, 'v0.2.0', bridge.runners)).toBe(0);
+    const bridge = install(world, v010(), { consoleOn: at('v1.2.0', 'console'), hostStarted: at('v1.2.0', 'service') });
+    expect(await updateCommand(settings, 'v1.2.0', bridge.runners)).toBe(0);
     expect(bridge.ran.map((one) => one.step)).toEqual(['check', 'bridge']);
     expect(bridge.printed.join('\n')).not.toContain('restarting hostd ends the tasks');
   });
@@ -1634,10 +1702,10 @@ describe('openadlc cloud update', () => {
   it('names what each rolled part ran before when a roll stops, with the command that puts it back', async () => {
     const at = releaseWorld(world).mirrored;
     const built = 'us-central1-docker.pkg.dev/example-project/openadlc/hostd:latest';
-    const { runners, printed } = install(world, v010(), { consoleOn: at('v0.1.0', 'console'), hostStarted: built, codes: { bridge: 1 } });
+    const { runners, printed } = install(world, v010(), { consoleOn: at('v1.1.0', 'console'), hostStarted: built, codes: { bridge: 1 } });
     expect(await updateCommand(settings, undefined, runners)).toBe(1);
     const said = printed.join('\n');
-    expect(said).toContain(`gcloud run services update openadlc-console --image ${at('v0.1.0', 'console')} --region us-central1 --project example-project --quiet`);
+    expect(said).toContain(`gcloud run services update openadlc-console --image ${at('v1.1.0', 'console')} --region us-central1 --project example-project --quiet`);
     // A host that ran the module's hostd_image goes back only once both files are gone: the unit falls back to the second first.
     expect(said).toContain('sudo rm -f /var/lib/openadlc/hostd-image /var/lib/openadlc/hostd-image.started && sudo systemctl restart openadlc-hostd');
   });
@@ -1650,7 +1718,7 @@ describe('openadlc cloud update', () => {
 });
 
 describe('the images in use, read into the settings before a plan or an apply', () => {
-  const release = (image: 'service' | 'console', c: string) => `${MIRROR}/620legal/openadlc/${image}@${sha(c)}`;
+  const release = (image: 'service' | 'console', c: string) => `${MIRROR}/orzelig/openadlc/${image}@${sha(c)}`;
   const settings = { project_id: 'example-project', region: 'us-central1', zone: 'us-central1-b', name_prefix: 'openadlc', console_image: release('console', '1'), bridge_image: release('service', '1'), hostd_image: release('service', '1') };
 
   function gcloud(on: { console: string; bridge: string; host?: string | null }) {
@@ -1693,7 +1761,7 @@ describe('the images in use, read into the settings before a plan or an apply', 
 describe('the way back onto what a part ran', () => {
   const target = { projectId: 'example-project', region: 'us-central1', zone: 'us-central1-b', prefix: 'openadlc', repo: REPO, repoId: null, mirror: MIRROR };
   it('writes a release image into the host’s file, and removes both files for anything else', () => {
-    const release = `${MIRROR}/620legal/openadlc/service@${sha('a')}`;
+    const release = `${MIRROR}/orzelig/openadlc/service@${sha('a')}`;
     expect(goBackCommand(target, 'host', release)).toBe(
       `gcloud compute ssh openadlc-host-1 --zone us-central1-b --project example-project --tunnel-through-iap -- '${eitherHost(
         `sudo sh -c "echo ${release} > /var/lib/openadlc/hostd-image" && sudo systemctl restart openadlc-hostd`,
@@ -1713,10 +1781,10 @@ describe('the way back onto what a part ran', () => {
 describe('the commands an update rolls with', () => {
   it('never put a reference that is not a release image by digest on a command line', () => {
     const target = { projectId: 'example-project', region: 'us-central1', zone: 'us-central1-b', prefix: 'openadlc', repo: REPO, repoId: null, mirror: MIRROR };
-    const good = { tag: 'v0.2.0', commit: commitOf('v0.2.0'), service: `${MIRROR}/620legal/openadlc/service@${sha('a')}`, console: `${MIRROR}/620legal/openadlc/console@${sha('b')}` };
+    const good = { tag: 'v1.2.0', commit: commitOf('v1.2.0'), service: `${MIRROR}/orzelig/openadlc/service@${sha('a')}`, console: `${MIRROR}/orzelig/openadlc/console@${sha('b')}` };
     expect(rollSteps(target, good).map((step) => step.name)).toEqual(['console', 'host', 'bridge']);
-    expect(() => rollSteps(target, { ...good, service: `${MIRROR}/620legal/openadlc/service@${sha('a')}; reboot` })).toThrow();
-    expect(() => rollSteps(target, { ...good, console: `${MIRROR}/620legal/openadlc/service@${sha('b')}` })).toThrow();
+    expect(() => rollSteps(target, { ...good, service: `${MIRROR}/orzelig/openadlc/service@${sha('a')}; reboot` })).toThrow();
+    expect(() => rollSteps(target, { ...good, console: `${MIRROR}/orzelig/openadlc/service@${sha('b')}` })).toThrow();
   });
 
   it.each([
@@ -1726,7 +1794,7 @@ describe('the commands an update rolls with', () => {
     // Run by a shell as the host's would, with each /etc in a scratch
     // directory and a sudo that only says what it was handed.
     const target = { projectId: 'example-project', region: 'us-central1', zone: 'us-central1-b', prefix: 'openadlc', repo: REPO, repoId: null, mirror: MIRROR };
-    const good = { tag: 'v0.2.0', commit: commitOf('v0.2.0'), service: `${MIRROR}/620legal/openadlc/service@${sha('a')}`, console: `${MIRROR}/620legal/openadlc/console@${sha('b')}` };
+    const good = { tag: 'v1.2.0', commit: commitOf('v1.2.0'), service: `${MIRROR}/orzelig/openadlc/service@${sha('a')}`, console: `${MIRROR}/orzelig/openadlc/console@${sha('b')}` };
     const work = mkdtempSync(join(tmpdir(), 'openadlc-host-names-'));
     try {
       mkdirSync(join(work, 'etc', etc), { recursive: true });

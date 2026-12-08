@@ -1489,7 +1489,7 @@ describe('how Needs you works (#373)', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(toggle.textContent).toContain('How Needs you works');
     expect(strip.querySelector('a')!.getAttribute('href')).toBe(
-      'https://github.com/620legal/OpenADLC/blob/main/docs/adr/0035-needs-you-items-follow-person-roles.md',
+      'https://github.com/orzelig/OpenADLC/blob/main/docs/adr/0035-needs-you-items-follow-person-roles.md',
     );
     expect(strip.compareDocumentPosition(document.querySelector('[role="tablist"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

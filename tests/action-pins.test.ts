@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseYamlFile } from '@openadlc/shared';
+import { parseYamlFile, PROJECT_REPOSITORY } from '@openadlc/shared';
 import { describe, expect, it } from 'vitest';
 
 /**
@@ -17,7 +17,7 @@ import { describe, expect, it } from 'vitest';
  * (.github/dependabot.yml), and each service image a digest.
  */
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const OWN_RELEASE_BUILD = '620legal/OpenADLC/.github/workflows/release-build.yml@main';
+const OWN_RELEASE_BUILD = `${PROJECT_REPOSITORY}/.github/workflows/release-build.yml@main`;
 const DIRECTORIES = [join(ROOT, '.github', 'workflows'), join(ROOT, 'crew', 'templates', 'repo', '.github', 'workflows')];
 
 interface Workflow {

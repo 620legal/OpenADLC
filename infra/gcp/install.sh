@@ -2,7 +2,7 @@
 # Installs OpenADLC on Google Cloud, from Cloud Shell or any machine with the
 # gcloud CLI, with one command:
 #
-#   curl -fsSL https://raw.githubusercontent.com/620legal/OpenADLC/main/infra/gcp/install.sh | bash -s -- --project <new-project-id>
+#   curl -fsSL https://raw.githubusercontent.com/orzelig/OpenADLC/main/infra/gcp/install.sh | bash -s -- --project <new-project-id>
 #
 # or, from a checkout, infra/gcp/install.sh --project <id>. In order, asking
 # before anything that costs money or cannot be taken back:
@@ -53,7 +53,7 @@ min_node=22
 
 HELP='Installs OpenADLC on Google Cloud.
 
-  curl -fsSL https://raw.githubusercontent.com/620legal/OpenADLC/main/infra/gcp/install.sh | bash -s -- --project <new-project-id>
+  curl -fsSL https://raw.githubusercontent.com/orzelig/OpenADLC/main/infra/gcp/install.sh | bash -s -- --project <new-project-id>
 
   --project <id>           the project, a new one for this install only (default: gcloud'"'"'s)
   --region <region>        default us-central1
@@ -512,7 +512,7 @@ settle_settings() {
 }
 
 main() {
-  repo_url="${OPENADLC_REPO:-https://github.com/620legal/OpenADLC.git}"
+  repo_url="${OPENADLC_REPO:-https://github.com/orzelig/OpenADLC.git}"
   ref="${OPENADLC_REF:-main}"
   dir="${OPENADLC_DIR:-}"
   project='' region=us-central1 domain='' billing_account='' account='' existing=0

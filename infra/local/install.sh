@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs OpenADLC on this machine and starts it, with one command:
 #
-#   curl -fsSL https://raw.githubusercontent.com/620legal/OpenADLC/main/infra/local/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/orzelig/OpenADLC/main/infra/local/install.sh | bash
 #
 # or, from a checkout, infra/local/install.sh. It says what is missing and asks
 # before installing it: git, Node 22+, pnpm, tmux, Docker (OrbStack on a Mac),
@@ -35,7 +35,7 @@ pnpm_version=10
 
 HELP='Installs OpenADLC and starts it.
 
-  curl -fsSL https://raw.githubusercontent.com/620legal/OpenADLC/main/infra/local/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/orzelig/OpenADLC/main/infra/local/install.sh | bash
   curl -fsSL …/install.sh | bash -s -- --yes --dir ~/src/OpenADLC
 
   --dir <path>       where the checkout goes (default ~/OpenADLC, or the checkout this script is in)
@@ -289,7 +289,7 @@ stored_driver() {
 }
 
 main() {
-  repo_url="${OPENADLC_REPO:-https://github.com/620legal/OpenADLC.git}"
+  repo_url="${OPENADLC_REPO:-https://github.com/orzelig/OpenADLC.git}"
   ref="${OPENADLC_REF:-main}"
   dir="${OPENADLC_DIR:-}"
   assume_yes=0 start=1 rebuild_image=0 dry_run=0 allow_local=0 docker_planned=0 want_local=0

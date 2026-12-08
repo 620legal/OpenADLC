@@ -27,8 +27,8 @@ const INSTALL_SECRET = 'install-secret-for-the-test';
 const PLATFORM = { 'x-openadlc-internal-secret': INSTALL_SECRET, 'x-openadlc-on-behalf-of': 'openadlc self-update', 'content-type': 'application/json' };
 const MIRROR = 'europe-west1-docker.pkg.dev/acme-openadlc/openadlc-ghcr';
 const digest = (c: string) => `sha256:${c.repeat(64)}`;
-const SERVICE = `${MIRROR}/620legal/openadlc/service@${digest('a')}`;
-const OLD_SERVICE = `${MIRROR}/620legal/openadlc/service@${digest('0')}`;
+const SERVICE = `${MIRROR}/orzelig/openadlc/service@${digest('a')}`;
+const OLD_SERVICE = `${MIRROR}/orzelig/openadlc/service@${digest('0')}`;
 
 const made: string[] = [];
 function scratch(): string {
@@ -45,22 +45,39 @@ describe('a mirror digest', () => {
   const unnamed = releaseSourceFrom({});
 
   it('is exactly the mirror, the release repository’s service image and a sha256 digest, as the unit takes it', () => {
-    expect(source).toEqual({ mirror: MIRROR, repo: '620legal/openadlc' });
+    expect(source).toEqual({ mirror: MIRROR, repo: 'orzelig/openadlc' });
     expect(mirrorDigestProblem(SERVICE, source)).toBeNull();
     expect(mirrorDigestProblem(SERVICE, unnamed)).toBeNull();
     // A tag is a name that can move; only a digest is what was checked.
-    expect(mirrorDigestProblem(`${MIRROR}/620legal/openadlc/service:v0.2.0`, source)).toMatch(/digest/);
-    expect(mirrorDigestProblem(`ghcr.io/620legal/openadlc/service@${digest('a')}`, source)).toMatch(/mirror/);
-    expect(mirrorDigestProblem(`ghcr.io/620legal/openadlc/service@${digest('a')}`, unnamed)).toMatch(/mirror/);
-    expect(mirrorDigestProblem(`${MIRROR}/620legal/openadlc/console@${digest('a')}`, source)).toMatch(/service image/);
+    expect(mirrorDigestProblem(`${MIRROR}/orzelig/openadlc/service:v0.2.0`, source)).toMatch(/digest/);
+    expect(mirrorDigestProblem(`ghcr.io/orzelig/openadlc/service@${digest('a')}`, source)).toMatch(/mirror/);
+    expect(mirrorDigestProblem(`ghcr.io/orzelig/openadlc/service@${digest('a')}`, unnamed)).toMatch(/mirror/);
+    expect(mirrorDigestProblem(`${MIRROR}/orzelig/openadlc/console@${digest('a')}`, source)).toMatch(/service image/);
     // Another repository's image, another path into the mirror, another mirror.
-    expect(mirrorDigestProblem(`${MIRROR}/someone/fork/service@${digest('a')}`, source)).toMatch(/620legal\/openadlc's service image/);
-    expect(mirrorDigestProblem(`${MIRROR}/x/620legal/openadlc/service@${digest('a')}`, source)).toMatch(/mirror/);
+    expect(mirrorDigestProblem(`${MIRROR}/someone/fork/service@${digest('a')}`, source)).toMatch(/orzelig\/openadlc's service image/);
+    expect(mirrorDigestProblem(`${MIRROR}/x/orzelig/openadlc/service@${digest('a')}`, source)).toMatch(/mirror/);
     expect(mirrorDigestProblem(`${MIRROR}/620legal/../openadlc/service@${digest('a')}`, source)).not.toBeNull();
-    expect(mirrorDigestProblem(`${MIRROR.replace('acme', 'other')}/620legal/openadlc/service@${digest('a')}`, source)).toMatch(/mirror/);
+    expect(mirrorDigestProblem(`${MIRROR.replace('acme', 'other')}/orzelig/openadlc/service@${digest('a')}`, source)).toMatch(/mirror/);
     expect(mirrorDigestProblem(`${SERVICE}\nExecStart=/bin/sh`, source)).not.toBeNull();
     expect(mirrorDigestProblem(42, source)).not.toBeNull();
     expect(mirrorDigestProblem(`${MIRROR}/someone/fork/service@${digest('a')}`, releaseSourceFrom({ OPENADLC_RELEASE_MIRROR: MIRROR, OPENADLC_RELEASE_REPO: 'Someone/Fork' }))).toBeNull();
+  });
+
+  it('is also the project’s image under a name it had, where a release from before the transfer stayed', () => {
+    // v0.1.43's service image is at ghcr.io/620legal/openadlc: a transfer does not move a package.
+    const older = `${MIRROR}/620legal/openadlc/service@${digest('c')}`;
+    for (const repo of ['orzelig/OpenADLC', '620legal/OpenADLC', undefined]) {
+      const project = releaseSourceFrom({ OPENADLC_RELEASE_MIRROR: MIRROR, ...(repo ? { OPENADLC_RELEASE_REPO: repo } : {}) });
+      expect(mirrorDigestProblem(older, project), repo).toBeNull();
+      expect(mirrorDigestProblem(SERVICE, project), repo).toBeNull();
+      expect(mirrorDigestProblem(`${MIRROR}/620legal/other/service@${digest('c')}`, project), repo).toMatch(
+        /under <mirror>\/orzelig\/openadlc\/service or <mirror>\/620legal\/openadlc\/service/,
+      );
+    }
+    // A fork's install takes only its own: the project's names are not the fork's.
+    const fork = releaseSourceFrom({ OPENADLC_RELEASE_MIRROR: MIRROR, OPENADLC_RELEASE_REPO: 'someone/fork' });
+    expect(mirrorDigestProblem(older, fork)).toMatch(/is not someone\/fork's service image/);
+    expect(mirrorDigestProblem(SERVICE, fork)).toMatch(/is not someone\/fork's service image/);
   });
 });
 
@@ -204,11 +221,11 @@ describe('POST /internal/restart-onto-image', () => {
 
   it('refuses a reference that is not a mirror digest, changing nothing', async () => {
     for (const body of [
-      { service: `${MIRROR}/620legal/openadlc/service:v0.2.0` },
+      { service: `${MIRROR}/orzelig/openadlc/service:v0.2.0` },
       { service: `docker.io/library/debian@${digest('c')}` },
-      { service: `${MIRROR}/620legal/openadlc/console@${digest('a')}` },
+      { service: `${MIRROR}/orzelig/openadlc/console@${digest('a')}` },
       // The bots' image is the host's own, which the engine update keeps.
-      { service: SERVICE, bot: `${MIRROR}/620legal/openadlc/bot@${digest('b')}` },
+      { service: SERVICE, bot: `${MIRROR}/orzelig/openadlc/bot@${digest('b')}` },
       {},
       'not json',
     ]) {

@@ -4,7 +4,7 @@ import type { HealthCheck } from '../types.js';
 export const PROJECT_MAP_CHECK = 'project-map';
 
 /** Where the map and its refresh are explained, for the card's button. */
-export const PROJECT_MAP_DOCS_URL = 'https://github.com/620legal/OpenADLC/blob/main/docs/architecture.md#the-project-map';
+export const PROJECT_MAP_DOCS_URL = 'https://github.com/orzelig/OpenADLC/blob/main/docs/architecture.md#the-project-map';
 
 export interface ProjectMapReader {
   repositories: { listRepos(): Promise<{ fullName: string }[]> };

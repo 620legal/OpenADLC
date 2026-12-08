@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { PROJECT_REPOSITORY, PROJECT_REPOSITORY_ID } from './project.js';
+import { PROJECT_FORMER_REPOSITORIES, PROJECT_REPOSITORY, PROJECT_REPOSITORY_ID } from './project.js';
 import { redactSecrets } from './redact.js';
 
 /**
@@ -41,9 +41,57 @@ export const RELEASE_WORKFLOW = '.github/workflows/release.yml';
 export const RELEASE_SIGNER = '.github/workflows/release-build.yml';
 export const RELEASE_SIGNER_REF = 'refs/heads/main';
 
-/** The certificate identity of a repository's release signer. */
+/** The certificate identity of a repository's release signer, under the name the release was made in. */
 export function releaseSignerIdentity(repo: string): string {
   return `https://github.com/${repo}/${RELEASE_SIGNER}@${RELEASE_SIGNER_REF}`;
+}
+
+// ------------------------------------------------------------------ the project's names
+
+/** Whether a name is OpenADLC's own repository, by its name now or a former one, in any case. */
+export function isProjectRepository(repo: string): boolean {
+  const name = repo.toLowerCase();
+  return name === PROJECT_REPOSITORY.toLowerCase() || PROJECT_FORMER_REPOSITORIES.some((former) => former.repository.toLowerCase() === name);
+}
+
+/**
+ * The name a release of `repo` was published under: for OpenADLC's own
+ * repository, by any of its names, the first former name whose last release
+ * is at or above `tag`, else PROJECT_REPOSITORY; any other repository's is
+ * its own name. Its image path, the `--repo` and signer its attestation is
+ * checked against, and the workflow run it expects all follow this name, as
+ * the release carried them when it was made. What the release is listed and
+ * downloaded under, and the id it is pinned to, do not: those are today's.
+ * A transfer leaves a container package where it was, so v0.1.43's images
+ * are at ghcr.io/620legal/openadlc whatever the repository is called now
+ * (docs/adr/0105-a-release-is-found-under-the-name-it-was-published-under.md).
+ */
+export function releasePublishedUnder(repo: string, tag: string): string {
+  if (!isProjectRepository(repo)) return repo;
+  const version = releaseVersion(tag);
+  if (version) {
+    for (const former of PROJECT_FORMER_REPOSITORIES) {
+      const last = releaseVersion(former.lastRelease);
+      if (last && compareVersions(version, last) <= 0) return former.repository;
+    }
+  }
+  return PROJECT_REPOSITORY;
+}
+
+/** Whether a release of `repo` was published under a name the repository no longer has: one whose image bundles are read beside its image (`registryAttestationBundles`). */
+export function publishedUnderFormerName(repo: string, tag: string): boolean {
+  return isProjectRepository(repo) && releasePublishedUnder(repo, tag) !== PROJECT_REPOSITORY;
+}
+
+/**
+ * Every path, in lower case, a release image of `repo` may be under on the
+ * registry, for what holds an image without its tag (hostd's restart, the
+ * host's unit, the way back a stopped run gives): each of OpenADLC's names
+ * for its own repository, and only `repo` for any other.
+ */
+export function releaseImagePaths(repo: string): string[] {
+  if (!isProjectRepository(repo)) return [repo.toLowerCase()];
+  return [PROJECT_REPOSITORY, ...PROJECT_FORMER_REPOSITORIES.map((former) => former.repository)].map((name) => name.toLowerCase());
 }
 
 /** Inside the archive, at the top: the commit and tree it was built from. */
@@ -175,9 +223,12 @@ export function archivePathAllowed(path: string, type: 'file' | 'directory'): bo
  * docs/self-hosting.md#checking-a-release gives them and `release-build.yml`
  * runs them before it publishes. `--bundle` reads the attestation from the
  * file the release carries, so no GitHub sign-in is needed. The signer's own
- * commit is not pinned: it is main's at the time of the release.
+ * commit is not pinned: it is main's at the time of the release. The name
+ * checked is the one the release was published under (`releasePublishedUnder`),
+ * which its certificate carries.
  */
 export function attestationCheckArgs(input: { archive: string; bundle: string; repo: string; tag: string; commit: string }): string[] {
+  const published = releasePublishedUnder(input.repo, input.tag);
   return [
     'attestation',
     'verify',
@@ -185,9 +236,9 @@ export function attestationCheckArgs(input: { archive: string; bundle: string; r
     '--bundle',
     input.bundle,
     '--repo',
-    input.repo,
+    published,
     '--cert-identity',
-    releaseSignerIdentity(input.repo),
+    releaseSignerIdentity(published),
     '--source-ref',
     `refs/tags/${input.tag}`,
     '--source-digest',
@@ -218,9 +269,18 @@ export type ReleaseImage = (typeof RELEASE_IMAGES)[number];
 export const RELEASE_IMAGE_REGISTRY = 'ghcr.io';
 export const RELEASE_IMAGE_PLATFORM = 'linux/amd64';
 
-/** An image's name, without tag or digest: the registry takes repository names in lower case only. */
-export function releaseImageName(repo: string, image: ReleaseImage): string {
-  return `${RELEASE_IMAGE_REGISTRY}/${repo.toLowerCase()}/${image}`;
+/**
+ * A release's image's name, without tag or digest, under the name the release
+ * was published under (`releasePublishedUnder`): a transfer does not move a
+ * container package. The registry takes repository names in lower case only.
+ */
+export function releaseImageName(repo: string, image: ReleaseImage, tag: string): string {
+  return `${RELEASE_IMAGE_REGISTRY}/${releasePublishedUnder(repo, tag).toLowerCase()}/${image}`;
+}
+
+/** The same name without the registry: the path on ghcr.io, and in an install's mirror of it. */
+export function releaseImagePath(repo: string, image: ReleaseImage, tag: string): string {
+  return releaseImageName(repo, image, tag).slice(RELEASE_IMAGE_REGISTRY.length + 1);
 }
 
 /**
@@ -229,7 +289,7 @@ export function releaseImageName(repo: string, image: ReleaseImage): string {
  * only a release from before releases recorded them is resolved by its tag.
  */
 export function releaseImageRef(repo: string, image: ReleaseImage, tag: string): string {
-  return `${releaseImageName(repo, image)}:${tag}`;
+  return `${releaseImageName(repo, image, tag)}:${tag}`;
 }
 
 /** An image's digest, in the one form ghcr.io and the attestations give it. */
@@ -338,9 +398,91 @@ export function movedTagWords(repo: string, moved: MovedImageTag): string {
  * `--bundle-from-oci` was tried first and still asks for a GitHub sign-in
  * (and, given a dummy token, says it was denied), so the bridge on Cloud Run,
  * which has none, could not have checked an image at all.
+ *
+ * Only for a release published under the repository's name now: after a
+ * transfer GitHub answers 404 here for an image attested under the former
+ * name, by either name, and its former owner's endpoint wants a sign-in. Such
+ * a release's bundles are read from the registry instead
+ * (`registryAttestationBundles`, `publishedUnderFormerName`).
  */
 export function imageAttestationsUrl(repo: string, digest: string): string {
   return `https://api.github.com/repos/${repo}/attestations/${encodeURIComponent(digest)}`;
+}
+
+/** What `registryAttestationBundles` is given to ask the registry with: a GET, its body read whole. */
+export type RegistryGet = (url: string, headers: Record<string, string>) => Promise<{ status: number; body: Buffer }>;
+
+/** How big an image's attestations may be, read from the API or the registry: a bundle is some kilobytes, and a digest has a few. */
+export const IMAGE_ATTESTATIONS_LIMIT = 4 * 1024 * 1024;
+
+const SIGSTORE_BUNDLE = 'application/vnd.dev.sigstore.bundle.v0.3+json';
+const OCI_INDEX = 'application/vnd.oci.image.index.v1+json';
+const OCI_MANIFEST = 'application/vnd.oci.image.manifest.v1+json';
+
+/**
+ * Every attestation bundle the registry keeps beside an image, each as one
+ * line of JSON, as `gh attestation verify --bundle` reads them, with no
+ * sign-in. release-build.yml has pushed each image's attestation to the
+ * registry beside it (`push-to-registry`) since v0.1.2, and a transfer leaves
+ * the package where it was, so this is where a release published under a
+ * former name still has them. ghcr.io answers the OCI referrers API with 404,
+ * so they are read by the fallback tag the spec gives a subject's referrers,
+ * `sha256-<hex>`: an index of the bundles' manifests, each one layer. Every
+ * manifest and blob is taken only when its bytes hash to the digest that
+ * named it, and the whole read is bounded. What it reads is still data: only
+ * what gh verifies against Sigstore's root counts.
+ */
+export async function registryAttestationBundles(input: { path: string; digest: string; get: RegistryGet }): Promise<string[]> {
+  const { path, digest, get } = input;
+  if (!IMAGE_DIGEST.test(digest)) throw new Error(`${digest} is not an image digest`);
+  const issued = await get(`https://${RELEASE_IMAGE_REGISTRY}/token?scope=${encodeURIComponent(`repository:${path}:pull`)}&service=${RELEASE_IMAGE_REGISTRY}`, {});
+  let token: unknown;
+  try {
+    token = (JSON.parse(issued.body.toString('utf8')) as { token?: unknown }).token;
+  } catch {
+    token = undefined;
+  }
+  if (issued.status !== 200 || typeof token !== 'string' || !token) throw new Error(`${RELEASE_IMAGE_REGISTRY} gave no anonymous pull of ${path} (HTTP ${issued.status})`);
+  const authorization = `Bearer ${token}`;
+  let read = 0;
+  const fetchDigested = async (kind: 'manifests' | 'blobs', reference: string, accept: string | null, expected: string | null): Promise<Buffer | null> => {
+    const answer = await get(`https://${RELEASE_IMAGE_REGISTRY}/v2/${path}/${kind}/${reference}`, { authorization, ...(accept ? { accept } : {}) });
+    if (answer.status === 404 && expected === null) return null;
+    if (answer.status !== 200) throw new Error(`${RELEASE_IMAGE_REGISTRY} answered ${answer.status} for ${path}'s ${kind === 'blobs' ? 'blob' : 'manifest'} ${reference}`);
+    read += answer.body.length;
+    if (read > IMAGE_ATTESTATIONS_LIMIT) throw new Error(`${path}'s attestations of ${digest} are more than ${IMAGE_ATTESTATIONS_LIMIT} bytes, more than an image's are`);
+    if (expected !== null) {
+      const actual = `sha256:${createHash('sha256').update(answer.body).digest('hex')}`;
+      if (actual !== expected) throw new Error(`${RELEASE_IMAGE_REGISTRY} served ${actual} for ${path}'s ${expected}`);
+    }
+    return answer.body;
+  };
+  const parse = (bytes: Buffer, what: string): Record<string, unknown> => {
+    try {
+      const value = JSON.parse(bytes.toString('utf8')) as unknown;
+      if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+    } catch {
+      // Refused below.
+    }
+    throw new Error(`${what} is not JSON`);
+  };
+  // None kept is the registry's 404, which is the same as an empty list here.
+  const indexBytes = await fetchDigested('manifests', digest.replace(':', '-'), OCI_INDEX, null);
+  if (!indexBytes) return [];
+  const index = parse(indexBytes, `${path}'s attestations of ${digest}`);
+  const manifests = Array.isArray(index.manifests) ? (index.manifests as Record<string, unknown>[]) : [];
+  const bundles: string[] = [];
+  for (const entry of manifests.slice(0, 32)) {
+    if (!entry || entry.artifactType !== SIGSTORE_BUNDLE || typeof entry.digest !== 'string' || !IMAGE_DIGEST.test(entry.digest)) continue;
+    const manifest = parse((await fetchDigested('manifests', entry.digest, OCI_MANIFEST, entry.digest))!, `${path}'s manifest ${entry.digest}`);
+    const layers = Array.isArray(manifest.layers) ? (manifest.layers as Record<string, unknown>[]) : [];
+    for (const layer of layers.slice(0, 8)) {
+      if (!layer || layer.mediaType !== SIGSTORE_BUNDLE || typeof layer.digest !== 'string' || !IMAGE_DIGEST.test(layer.digest)) continue;
+      const bundle = parse((await fetchDigested('blobs', layer.digest, null, layer.digest))!, `${path}'s blob ${layer.digest}`);
+      bundles.push(JSON.stringify(bundle));
+    }
+  }
+  return bundles;
 }
 
 /**
@@ -353,16 +495,17 @@ export function imageAttestationsUrl(repo: string, digest: string): string {
  * with gh 2.100.0, an empty config and no token, against v0.1.1's archive.
  */
 export function imageAttestationCheckArgs(input: { repo: string; image: ReleaseImage; digest: string; tag: string; commit: string; bundle: string }): string[] {
+  const published = releasePublishedUnder(input.repo, input.tag);
   return [
     'attestation',
     'verify',
-    `oci://${releaseImageName(input.repo, input.image)}@${input.digest}`,
+    `oci://${releaseImageName(input.repo, input.image, input.tag)}@${input.digest}`,
     '--bundle',
     input.bundle,
     '--repo',
-    input.repo,
+    published,
     '--cert-identity',
-    releaseSignerIdentity(input.repo),
+    releaseSignerIdentity(published),
     '--source-ref',
     `refs/tags/${input.tag}`,
     '--source-digest',
@@ -714,7 +857,8 @@ export function safeWords(text: string): string {
 export function attestationRunProblem(output: string, input: { repo: string; tag: string; repositoryId: ExpectedRepositoryId }): string | null {
   const certificates = verifiedCertificates(output);
   if (typeof certificates === 'string') return certificates;
-  const caller = `https://github.com/${input.repo}/${RELEASE_WORKFLOW}@refs/tags/${input.tag}`;
+  // The run was the repository's under the name it had then; the id below holds whichever name it was to the same repository.
+  const caller = `https://github.com/${releasePublishedUnder(input.repo, input.tag)}/${RELEASE_WORKFLOW}@refs/tags/${input.tag}`;
   for (const certificate of certificates) {
     if (certificate.buildTrigger !== 'push') return `the attestation was made by a run started by ${String(certificate.buildTrigger ?? 'nothing it names')}, not by the push of ${input.tag}`;
     if (certificate.buildConfigURI !== caller) return `the attestation was made by a run of ${String(certificate.buildConfigURI ?? 'a workflow it does not name')}, not of ${caller}`;
@@ -789,16 +933,19 @@ export function parseReleaseRepositoryRecord(raw: string | null | undefined): Re
 
 /**
  * The repository id a release of `configured` must have been made in, first
- * match wins: OpenADLC's own constant for PROJECT_REPOSITORY, the cloud
- * module's id, the install's record for this configured name. Null when none
- * applies, the first use. A lookup of the name never supplies it: whoever
- * takes a freed name controls GitHub's answer for it, and only someone with
- * the host changes the configured name, so a record made for another one
- * does not count.
+ * match wins: OpenADLC's own constant for PROJECT_REPOSITORY or any of its
+ * former names (`isProjectRepository`), the cloud module's id, the install's
+ * record for this configured name. Null when none applies, the first use. A
+ * lookup of the name never supplies it: whoever takes a freed name controls
+ * GitHub's answer for it, and only someone with the host changes the
+ * configured name, so a record made for another one does not count. A
+ * checkout whose origin still names a former name is OpenADLC's, and is held
+ * to its id before a module id or a record could say otherwise: whoever took
+ * the freed name has another id, which is what refuses their release.
  */
 export function expectedRepositoryId(input: { configured: string; moduleId?: string | null; recorded?: ReleaseRepositoryRecord | null }): ExpectedRepositoryId | null {
   const configured = input.configured.toLowerCase();
-  if (configured === PROJECT_REPOSITORY.toLowerCase()) return { id: PROJECT_REPOSITORY_ID, source: 'project' };
+  if (isProjectRepository(configured)) return { id: PROJECT_REPOSITORY_ID, source: 'project' };
   if (input.moduleId && REPOSITORY_ID.test(input.moduleId)) return { id: input.moduleId, source: 'module' };
   if (input.recorded && input.recorded.configured === configured) return { id: input.recorded.id, source: 'recorded' };
   return null;

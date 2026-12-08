@@ -119,7 +119,7 @@ describe('the costs page', () => {
     const html = renderToStaticMarkup(await CostsPage({ searchParams: Promise.resolve({}) }));
     expect(html).toMatch(/data-how-this-works="costs"[\s\S]*<button[^>]*aria-expanded="true"[^>]*>[\s\S]*What counts toward the caps/);
     expect(html).toContain('A run on a subscription is an estimate');
-    expect(html).toContain('href="https://github.com/620legal/OpenADLC/blob/main/docs/adr/0050-a-subscription-run-is-estimated-not-billed.md"');
+    expect(html).toContain('href="https://github.com/orzelig/OpenADLC/blob/main/docs/adr/0050-a-subscription-run-is-estimated-not-billed.md"');
     expect(html.indexOf('data-how-this-works')).toBeLessThan(html.indexOf('month to date'));
   });
 });

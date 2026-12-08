@@ -23,7 +23,14 @@ import {
   RELEASE_IMAGES,
   RELEASE_IMAGE_PLATFORM,
   releaseImageName,
+  releaseImagePath,
+  releaseImagePaths,
   releaseImageRef,
+  releasePublishedUnder,
+  publishedUnderFormerName,
+  isProjectRepository,
+  registryAttestationBundles,
+  type RegistryGet,
   builtRootOf,
   checksumOf,
   compareVersions,
@@ -56,7 +63,7 @@ import {
   type PublishedRelease,
   type SelfUpdateLast,
 } from './self-update.js';
-import { PROJECT_REPOSITORY_ID } from './project.js';
+import { PROJECT_FORMER_REPOSITORIES, PROJECT_REPOSITORY, PROJECT_REPOSITORY_ID } from './project.js';
 
 /**
  * The contract between release.yml and self-update, as
@@ -90,8 +97,8 @@ describe('what a release is called', () => {
   });
 
   it('is downloaded from the release’s own address', () => {
-    expect(releaseAssetUrl('620legal/OpenADLC', 'v0.2.0', 'openadlc-v0.2.0.tar.gz')).toBe(
-      'https://github.com/620legal/OpenADLC/releases/download/v0.2.0/openadlc-v0.2.0.tar.gz',
+    expect(releaseAssetUrl('orzelig/OpenADLC', 'v0.2.0', 'openadlc-v0.2.0.tar.gz')).toBe(
+      'https://github.com/orzelig/OpenADLC/releases/download/v0.2.0/openadlc-v0.2.0.tar.gz',
     );
   });
 });
@@ -178,7 +185,7 @@ describe('the attestation check', () => {
       attestationCheckArgs({
         archive: '/d/openadlc-v0.2.0.tar.gz',
         bundle: '/d/openadlc-v0.2.0.tar.gz.sigstore.json',
-        repo: '620legal/OpenADLC',
+        repo: 'orzelig/OpenADLC',
         tag: 'v0.2.0',
         commit: COMMIT,
       }),
@@ -189,9 +196,9 @@ describe('the attestation check', () => {
       '--bundle',
       '/d/openadlc-v0.2.0.tar.gz.sigstore.json',
       '--repo',
-      '620legal/OpenADLC',
+      'orzelig/OpenADLC',
       '--cert-identity',
-      'https://github.com/620legal/OpenADLC/.github/workflows/release-build.yml@refs/heads/main',
+      'https://github.com/orzelig/OpenADLC/.github/workflows/release-build.yml@refs/heads/main',
       '--source-ref',
       'refs/tags/v0.2.0',
       '--source-digest',
@@ -393,9 +400,9 @@ describe('a pid file a reboot left', () => {
 
 describe('the run the attestation came from', () => {
   const certificate = (fields: Record<string, unknown>) => JSON.stringify([{ verificationResult: { signature: { certificate: fields } } }]);
-  const caller = 'https://github.com/620legal/OpenADLC/.github/workflows/release.yml@refs/tags/v0.2.0';
+  const caller = 'https://github.com/orzelig/OpenADLC/.github/workflows/release.yml@refs/tags/v0.2.0';
   const pinned = { id: PROJECT_REPOSITORY_ID, source: 'project' as const };
-  const input = { repo: '620legal/OpenADLC', tag: 'v0.2.0', repositoryId: pinned };
+  const input = { repo: 'orzelig/OpenADLC', tag: 'v0.2.0', repositoryId: pinned };
   const good = { buildTrigger: 'push', buildConfigURI: caller, sourceRepositoryIdentifier: PROJECT_REPOSITORY_ID };
 
   it('is the push of the tag, started by release.yml at it, in the repository expected by its id', () => {
@@ -413,13 +420,13 @@ describe('the run the attestation came from', () => {
   it('is refused for a namesake: the right name, made in another repository id, naming both ids', () => {
     const problem = attestationRunProblem(certificate({ ...good, sourceRepositoryIdentifier: '987654321' }), input);
     expect(problem).toBe(
-      "the attestation was made in repository id 987654321, and 620legal/OpenADLC is expected to be repository id 1408842359 (OpenADLC's own repository id, pinned in its code): a repository that took the name is not the one this install updates from",
+      "the attestation was made in repository id 987654321, and orzelig/OpenADLC is expected to be repository id 1408842359 (OpenADLC's own repository id, pinned in its code): a repository that took the name is not the one this install updates from",
     );
   });
 
   it('is refused when the certificate names no repository id, or one entry of several names another', () => {
     const { sourceRepositoryIdentifier: _, ...none } = good;
-    expect(attestationRunProblem(certificate(none), input)).toMatch(/^the attestation names no repository id, and 620legal\/OpenADLC is expected to be repository id 1408842359/);
+    expect(attestationRunProblem(certificate(none), input)).toMatch(/^the attestation names no repository id, and orzelig\/OpenADLC is expected to be repository id 1408842359/);
     const two = JSON.stringify([good, { ...good, sourceRepositoryIdentifier: '2' }].map((fields) => ({ verificationResult: { signature: { certificate: fields } } })));
     expect(attestationRunProblem(two, input)).toMatch(/made in repository id 2, and/);
     // A number where gh prints a string is not the id it pins.
@@ -446,8 +453,16 @@ describe('the repository id a release must come from', () => {
   const record = (configured: string, id = '555') => ({ configured, id, name: 'Acme/Fork', tag: 'v0.2.0', recordedAt: '2026-12-01T00:00:00Z' });
 
   it('is OpenADLC’s constant for its own repository, in any case, before anything else', () => {
-    for (const configured of ['620legal/OpenADLC', '620LEGAL/openadlc']) {
+    for (const configured of ['orzelig/OpenADLC', 'ORZELIG/openadlc']) {
       expect(expectedRepositoryId({ configured, moduleId: '42', recorded: record(configured.toLowerCase()) })).toEqual({ id: PROJECT_REPOSITORY_ID, source: 'project' });
+    }
+  });
+
+  it('is OpenADLC’s constant for a former name too, which is not someone else’s repository', () => {
+    // A checkout cloned before the transfer still has 620legal/OpenADLC as its origin.
+    for (const configured of ['620legal/OpenADLC', '620LEGAL/openadlc']) {
+      expect(expectedRepositoryId({ configured, moduleId: '42', recorded: record(configured.toLowerCase(), '42') })).toEqual({ id: '1408842359', source: 'project' });
+      expect(expectedRepositoryId({ configured })).toEqual({ id: '1408842359', source: 'project' });
     }
   });
 
@@ -526,21 +541,134 @@ describe('the images a release publishes', () => {
   it('names each under the registry in lower case, tagged with the release and nothing else', () => {
     // No bot: it holds Claude Code, which an install may use but a release may not redistribute.
     expect(RELEASE_IMAGES).toEqual(['service', 'console']);
-    expect(releaseImageName('620legal/OpenADLC', 'service')).toBe('ghcr.io/620legal/openadlc/service');
-    expect(releaseImageRef('620legal/OpenADLC', 'console', 'v0.1.2')).toBe('ghcr.io/620legal/openadlc/console:v0.1.2');
+    expect(releaseImageName('orzelig/OpenADLC', 'service', 'v0.1.44')).toBe('ghcr.io/orzelig/openadlc/service');
+    expect(releaseImageRef('orzelig/OpenADLC', 'console', 'v0.2.0')).toBe('ghcr.io/orzelig/openadlc/console:v0.2.0');
+    expect(releaseImagePath('Acme/Fork', 'console', 'v0.1.2')).toBe('acme/fork/console');
     expect(RELEASE_IMAGE_PLATFORM).toBe('linux/amd64');
   });
 
+  it('names an image of a release from before the transfer where that release published it', () => {
+    // A transfer does not move a container package: v0.1.43's images stayed at ghcr.io/620legal/openadlc.
+    for (const repo of ['orzelig/OpenADLC', '620legal/OpenADLC', 'ORZELIG/openadlc']) {
+      expect(releaseImageName(repo, 'service', 'v0.1.43')).toBe('ghcr.io/620legal/openadlc/service');
+      expect(releaseImageName(repo, 'service', 'v0.1.2')).toBe('ghcr.io/620legal/openadlc/service');
+      expect(releaseImageRef(repo, 'console', 'v0.1.2')).toBe('ghcr.io/620legal/openadlc/console:v0.1.2');
+      expect(releaseImageName(repo, 'service', 'v0.1.44')).toBe('ghcr.io/orzelig/openadlc/service');
+      expect(releaseImageName(repo, 'console', 'v1.0.0')).toBe('ghcr.io/orzelig/openadlc/console');
+    }
+    // A fork's are its own, whatever the version.
+    expect(releaseImageName('someone/fork', 'service', 'v0.1.2')).toBe('ghcr.io/someone/fork/service');
+    expect(releasePublishedUnder('someone/fork', 'v0.1.2')).toBe('someone/fork');
+    expect(publishedUnderFormerName('orzelig/OpenADLC', 'v0.1.43')).toBe(true);
+    expect(publishedUnderFormerName('orzelig/OpenADLC', 'v0.1.44')).toBe(false);
+    expect(publishedUnderFormerName('someone/fork', 'v0.1.2')).toBe(false);
+  });
+
+  it('knows the project by every name it has had, and only those', () => {
+    expect(PROJECT_REPOSITORY).toBe('orzelig/OpenADLC');
+    expect(PROJECT_FORMER_REPOSITORIES).toEqual([{ repository: '620legal/OpenADLC', lastRelease: 'v0.1.43' }]);
+    expect(isProjectRepository('620legal/openadlc')).toBe(true);
+    expect(isProjectRepository('Orzelig/OpenADLC')).toBe(true);
+    expect(isProjectRepository('620legal/other')).toBe(false);
+    expect(releaseImagePaths('orzelig/OpenADLC')).toEqual(['orzelig/openadlc', '620legal/openadlc']);
+    expect(releaseImagePaths('620legal/OpenADLC')).toEqual(['orzelig/openadlc', '620legal/openadlc']);
+    expect(releaseImagePaths('Someone/Fork')).toEqual(['someone/fork']);
+  });
+
+  it('checks a release from before the transfer against the name its certificate carries, and one after against today’s', () => {
+    const digest = 'sha256:' + 'a'.repeat(64);
+    const before = imageAttestationCheckArgs({ repo: PROJECT_REPOSITORY, image: 'service', digest, tag: 'v0.1.43', commit: COMMIT, bundle: 'b' });
+    expect(before[2]).toBe(`oci://ghcr.io/620legal/openadlc/service@${digest}`);
+    expect(before.slice(5, 9)).toEqual(['--repo', '620legal/OpenADLC', '--cert-identity', 'https://github.com/620legal/OpenADLC/.github/workflows/release-build.yml@refs/heads/main']);
+    const archiveBefore = attestationCheckArgs({ archive: 'a', bundle: 'b', repo: PROJECT_REPOSITORY, tag: 'v0.1.43', commit: COMMIT });
+    expect(archiveBefore.slice(5, 9)).toEqual(before.slice(5, 9));
+    const after = imageAttestationCheckArgs({ repo: '620legal/OpenADLC', image: 'service', digest, tag: 'v0.1.44', commit: COMMIT, bundle: 'b' });
+    expect(after[2]).toBe(`oci://ghcr.io/orzelig/openadlc/service@${digest}`);
+    expect(after.slice(5, 9)).toEqual(['--repo', 'orzelig/OpenADLC', '--cert-identity', 'https://github.com/orzelig/OpenADLC/.github/workflows/release-build.yml@refs/heads/main']);
+  });
+
+  it('expects a release from before the transfer to have been made by the release.yml it had then, and still in the same repository id', () => {
+    const certificate = (fields: Record<string, unknown>) => JSON.stringify([{ verificationResult: { signature: { certificate: fields } } }]);
+    const pinned = { id: PROJECT_REPOSITORY_ID, source: 'project' as const };
+    const old = { buildTrigger: 'push', buildConfigURI: 'https://github.com/620legal/OpenADLC/.github/workflows/release.yml@refs/tags/v0.1.43', sourceRepositoryIdentifier: '1408842359' };
+    expect(attestationRunProblem(certificate(old), { repo: PROJECT_REPOSITORY, tag: 'v0.1.43', repositoryId: pinned })).toBeNull();
+    // The 620legal caller is not taken for a release made after the transfer.
+    expect(attestationRunProblem(certificate({ ...old, buildConfigURI: old.buildConfigURI.replace('v0.1.43', 'v0.1.44') }), { repo: PROJECT_REPOSITORY, tag: 'v0.1.44', repositoryId: pinned })).toMatch(
+      /not of https:\/\/github\.com\/orzelig\/OpenADLC\/\.github\/workflows\/release\.yml@refs\/tags\/v0\.1\.44/,
+    );
+    // Whoever takes the freed name has another id, before the transfer's last release and after it.
+    for (const tag of ['v0.1.43', 'v0.1.44']) {
+      const fields = { ...old, buildConfigURI: `https://github.com/${releasePublishedUnder(PROJECT_REPOSITORY, tag)}/.github/workflows/release.yml@refs/tags/${tag}`, sourceRepositoryIdentifier: '987654321' };
+      expect(attestationRunProblem(certificate(fields), { repo: PROJECT_REPOSITORY, tag, repositoryId: pinned })).toMatch(/made in repository id 987654321/);
+    }
+  });
+
   it('checks an image by its digest with the archive’s signer, source and runner', () => {
-    const args = imageAttestationCheckArgs({ repo: '620legal/OpenADLC', image: 'console', digest: 'sha256:' + 'a'.repeat(64), tag: 'v0.1.2', commit: 'c'.repeat(40), bundle: 'console.sigstore.json' });
-    expect(args.slice(0, 3)).toEqual(['attestation', 'verify', `oci://ghcr.io/620legal/openadlc/console@sha256:${'a'.repeat(64)}`]);
+    const args = imageAttestationCheckArgs({ repo: 'orzelig/OpenADLC', image: 'console', digest: 'sha256:' + 'a'.repeat(64), tag: 'v0.2.0', commit: 'c'.repeat(40), bundle: 'console.sigstore.json' });
+    expect(args.slice(0, 3)).toEqual(['attestation', 'verify', `oci://ghcr.io/orzelig/openadlc/console@sha256:${'a'.repeat(64)}`]);
     // From a bundle file, so checking needs no GitHub sign-in, as for the archive.
     expect(args.slice(3, 5)).toEqual(['--bundle', 'console.sigstore.json']);
-    expect(imageAttestationsUrl('620legal/OpenADLC', 'sha256:' + 'a'.repeat(64))).toBe(`https://api.github.com/repos/620legal/OpenADLC/attestations/sha256%3A${'a'.repeat(64)}`);
-    const archive = attestationCheckArgs({ archive: 'a.tar.gz', bundle: 'a.json', repo: '620legal/OpenADLC', tag: 'v0.1.2', commit: 'c'.repeat(40) });
+    expect(imageAttestationsUrl('orzelig/OpenADLC', 'sha256:' + 'a'.repeat(64))).toBe(`https://api.github.com/repos/orzelig/OpenADLC/attestations/sha256%3A${'a'.repeat(64)}`);
+    const archive = attestationCheckArgs({ archive: 'a.tar.gz', bundle: 'a.json', repo: 'orzelig/OpenADLC', tag: 'v0.2.0', commit: 'c'.repeat(40) });
     // Everything after the subject is the archive's check, flag for flag, less the bundle the registry stands in for.
     const rest = (list: string[]) => list.slice(3).filter((_, i, all) => all[i] !== '--bundle' && all[i - 1] !== '--bundle');
     expect(rest(args)).toEqual(rest(archive));
+  });
+});
+
+describe('an image’s attestations read beside it on the registry', () => {
+  const digest = `sha256:${'6'.repeat(64)}`;
+  const path = '620legal/openadlc/service';
+  const sha = (bytes: Buffer) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+  const bundle = Buffer.from(JSON.stringify({ mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json', verificationMaterial: {}, dsseEnvelope: {} }));
+  const manifest = Buffer.from(
+    JSON.stringify({
+      schemaVersion: 2,
+      mediaType: 'application/vnd.oci.image.manifest.v1+json',
+      artifactType: 'application/vnd.dev.sigstore.bundle.v0.3+json',
+      layers: [{ mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json', digest: sha(bundle), size: bundle.length }],
+      subject: { digest },
+    }),
+  );
+  const index = (entries: unknown[]) => Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: 'application/vnd.oci.image.index.v1+json', manifests: entries }));
+  const entry = { mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: sha(manifest), artifactType: 'application/vnd.dev.sigstore.bundle.v0.3+json' };
+  /** ghcr.io as it answered for v0.1.43's service image, anonymously, on 2026-12-08: the `sha256-<hex>` tag, an index, one manifest, one bundle. */
+  const registry = (answers: Record<string, Buffer>, seen: { url: string; headers: Record<string, string> }[] = []): RegistryGet => {
+    const all: Record<string, Buffer> = {
+      [`https://ghcr.io/token?scope=${encodeURIComponent(`repository:${path}:pull`)}&service=ghcr.io`]: Buffer.from('{"token":"anon"}'),
+      [`https://ghcr.io/v2/${path}/manifests/sha256-${'6'.repeat(64)}`]: index([entry]),
+      [`https://ghcr.io/v2/${path}/manifests/${sha(manifest)}`]: manifest,
+      [`https://ghcr.io/v2/${path}/blobs/${sha(bundle)}`]: bundle,
+      ...answers,
+    };
+    return async (url, headers) => {
+      seen.push({ url, headers });
+      const body = all[url];
+      return body ? { status: 200, body } : { status: 404, body: Buffer.from('') };
+    };
+  };
+
+  it('are the bundles of the fallback tag’s index, anonymously, one JSON line each', async () => {
+    const seen: { url: string; headers: Record<string, string> }[] = [];
+    expect(await registryAttestationBundles({ path, digest, get: registry({}, seen) })).toEqual([JSON.stringify(JSON.parse(bundle.toString()))]);
+    // Only the registry's own anonymous pull token goes with a request.
+    expect(seen.map((one) => one.headers.authorization ?? null)).toEqual([null, 'Bearer anon', 'Bearer anon', 'Bearer anon']);
+    expect(seen.every((one) => one.url.startsWith('https://ghcr.io/'))).toBe(true);
+  });
+
+  it('are none when the registry keeps none for the digest', async () => {
+    expect(await registryAttestationBundles({ path, digest, get: registry({ [`https://ghcr.io/v2/${path}/manifests/sha256-${'6'.repeat(64)}`]: undefined as unknown as Buffer }) })).toEqual([]);
+    expect(await registryAttestationBundles({ path, digest, get: registry({ [`https://ghcr.io/v2/${path}/manifests/sha256-${'6'.repeat(64)}`]: index([{ ...entry, artifactType: 'application/other' }]) }) })).toEqual([]);
+  });
+
+  it('are refused when a manifest or a blob is not the bytes its digest names', async () => {
+    await expect(registryAttestationBundles({ path, digest, get: registry({ [`https://ghcr.io/v2/${path}/blobs/${sha(bundle)}`]: Buffer.from('{"other":1}') }) })).rejects.toThrow(/served sha256:[0-9a-f]{64} for/);
+    await expect(registryAttestationBundles({ path, digest, get: registry({ [`https://ghcr.io/v2/${path}/manifests/${sha(manifest)}`]: Buffer.from('{}') }) })).rejects.toThrow(/served sha256:[0-9a-f]{64} for/);
+  });
+
+  it('are refused when the registry gives no anonymous pull, or the digest is not one', async () => {
+    await expect(registryAttestationBundles({ path, digest, get: registry({ [`https://ghcr.io/token?scope=${encodeURIComponent(`repository:${path}:pull`)}&service=ghcr.io`]: Buffer.from('{}') }) })).rejects.toThrow(/gave no anonymous pull/);
+    await expect(registryAttestationBundles({ path, digest: 'sha256-x', get: registry({}) })).rejects.toThrow(/is not an image digest/);
   });
 });
 
@@ -597,8 +725,8 @@ describe('the digests a release records of its images', () => {
   });
 
   it('say a moved tag by both digests, and which one is taken', () => {
-    expect(movedTagWords('620legal/OpenADLC', { tag: 'v0.2.0', image: 'console', recorded: DIGESTS.console, now: `sha256:${'9'.repeat(64)}` })).toBe(
-      `ghcr.io/620legal/openadlc/console:v0.2.0 names sha256:${'9'.repeat(64)} now, not ${DIGESTS.console}, the digest v0.2.0 recorded: the tag was pushed again since the release, and the recorded digest is the one taken`,
+    expect(movedTagWords('orzelig/OpenADLC', { tag: 'v0.2.0', image: 'console', recorded: DIGESTS.console, now: `sha256:${'9'.repeat(64)}` })).toBe(
+      `ghcr.io/orzelig/openadlc/console:v0.2.0 names sha256:${'9'.repeat(64)} now, not ${DIGESTS.console}, the digest v0.2.0 recorded: the tag was pushed again since the release, and the recorded digest is the one taken`,
     );
   });
 });

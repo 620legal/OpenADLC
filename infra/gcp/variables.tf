@@ -138,13 +138,13 @@ variable "release_repository" {
   type        = string
   # PROJECT_REPOSITORY (packages/shared/src/project.ts), which the CLI takes
   # for settings that name none; tests/cloud-module.test.ts holds the two equal.
-  default = "620legal/OpenADLC"
+  default = "orzelig/OpenADLC"
 
   # It is put into the bridge's environment and into the image names the host
   # accepts, so it is the shape of a repository name and nothing more.
   validation {
     condition     = can(regex("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$", var.release_repository))
-    error_message = "release_repository is owner/name, such as 620legal/OpenADLC."
+    error_message = "release_repository is owner/name, such as orzelig/OpenADLC."
   }
 }
 

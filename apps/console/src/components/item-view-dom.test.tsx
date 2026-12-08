@@ -326,7 +326,7 @@ describe('what the item’s pull request needs to merge (#373)', () => {
     const toggle = strip()!.querySelector('button')!;
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(toggle.textContent).toContain('What this pull request needs to merge');
-    expect(strip()!.querySelector('a')!.getAttribute('href')).toBe('https://github.com/620legal/OpenADLC/blob/main/AGENTS.md#invariants');
+    expect(strip()!.querySelector('a')!.getAttribute('href')).toBe('https://github.com/orzelig/OpenADLC/blob/main/AGENTS.md#invariants');
   });
 
   it('is not said once the item is merged', async () => {

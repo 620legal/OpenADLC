@@ -220,8 +220,10 @@ write_files:
   # bot image is not a release's, and stays bot_image (see the unit).
   #
   # The file counts only when it names this install's own release image by
-  # digest through its mirror, exactly ${hostd_release_image}@sha256:<64 hex>
-  # (<mirror>/<owner>/<repo in lower case>/service at a digest). Empty, as this
+  # digest through its mirror, exactly one of ${hostd_release_images} followed
+  # by @sha256:<64 hex> (<mirror>/<owner>/<repo in lower case>/service at a
+  # digest; one path for each name the release repository published under,
+  # since a transfer does not move a container package). Empty, as this
   # makes it, is no update yet. Anything else, a tag, another package on
   # ghcr.io (which the mirror would pull as readily), or a line cut short by a
   # crash between hostd's truncate and its write, is logged and passed over: a
@@ -241,7 +243,7 @@ write_files:
       root=/var/lib/openadlc
       file=$root/hostd-image
       started=$root/hostd-image.started
-      want='${hostd_release_image}'
+      wants='${hostd_release_images}'
       mkdir -p "$root" /run/openadlc
 
       say() { echo "[openadlc-hostd] $*" >&2; }
@@ -254,14 +256,20 @@ write_files:
       [ -e "$file" ] || : > "$file"
       chown 1000:1000 "$file" && chmod 0644 "$file" || say "could not give hostd $file: an update cannot write it"
 
-      # The image a file names, when it is `want` at a digest.
+      # The image a file names, when it is exactly one of `wants` at a digest.
       named() {
-        local ref digest
+        local ref digest want
         [ -f "$1" ] || return 1
         ref=$(head -c 512 "$1") || return 1
         digest=$(printf '%s' "$ref" | sed -n 's/^.*@sha256:\([0-9a-f]\{64\}\)$/\1/p')
-        [ -n "$digest" ] && [ "$ref" = "$want@sha256:$digest" ] || return 1
-        printf '%s' "$ref"
+        [ -n "$digest" ] || return 1
+        for want in $wants; do
+          if [ "$ref" = "$want@sha256:$digest" ]; then
+            printf '%s' "$ref"
+            return 0
+          fi
+        done
+        return 1
       }
 
       # A digest is the same bytes for ever, so one this host has is the one
@@ -277,7 +285,7 @@ write_files:
       if image=$(named "$file"); then
         ensure "$image" || { say "could not pull $image, which $file names; systemd starts hostd again in ten seconds"; exit 1; }
       else
-        [ ! -s "$file" ] || say "$file does not name $want@sha256:<64 hex>, so it is passed over"
+        [ ! -s "$file" ] || say "$file does not name one of $wants at @sha256:<64 hex>, so it is passed over"
         image=
         if last=$(named "$started"); then
           if ensure "$last"; then image=$last; else say "could not pull $last, which hostd last started on"; fi
@@ -516,8 +524,9 @@ write_files:
       # specifier (the manager's group) and hostd got root's group, not docker's.
       #
       # The image is the one hostd-image.sh chose: what the file names when it
-      # is exactly ${hostd_release_image}@sha256:<64 hex> (<mirror>/<owner>/
-      # <repo in lower case>/service at a digest), else hostd_image. hostd is
+      # is exactly one of ${hostd_release_images} at @sha256:<64 hex>
+      # (<mirror>/<owner>/<repo in lower case>/service at a digest), else
+      # hostd_image. hostd is
       # told that reference (OPENADLC_HOSTD_IMAGE) and reports it, so the
       # bridge confirms a roll by what started rather than by what the file
       # says. The file is where hostd writes the next one when it is asked to

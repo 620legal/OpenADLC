@@ -151,7 +151,7 @@ the [Requirements](#requirements) in one command, on macOS (Homebrew) or Linux
 runs it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/620legal/OpenADLC/main/infra/local/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/orzelig/OpenADLC/main/infra/local/install.sh | bash
 ```
 
 It says what the machine is missing and asks before installing it: Node 22+,
@@ -164,7 +164,7 @@ again to bring the checkout up to date; `--help` lists its options.
 Step by step, from a machine that has the [Requirements](#requirements), it is:
 
 ```bash
-git clone https://github.com/620legal/OpenADLC.git && cd OpenADLC
+git clone https://github.com/orzelig/OpenADLC.git && cd OpenADLC
 pnpm install
 pnpm build
 infra/local/build-bot-image.sh                     # the image each bot runs
@@ -3071,13 +3071,13 @@ leaves out the build, `--plan-only` stops before the apply.
 
 Open Cloud Shell with this repository in it,
 
-[![Open in Cloud Shell](https://gstatic.com/cloudssh/images/open-btn.svg)](https://shell.cloud.google.com/cloudshell/editor?cloudshell_git_repo=https://github.com/620legal/OpenADLC&cloudshell_git_branch=main&cloudshell_print=infra/gcp/cloud-shell.txt&shellonly=true)
+[![Open in Cloud Shell](https://gstatic.com/cloudssh/images/open-btn.svg)](https://shell.cloud.google.com/cloudshell/editor?cloudshell_git_repo=https://github.com/orzelig/OpenADLC&cloudshell_git_branch=main&cloudshell_print=infra/gcp/cloud-shell.txt&shellonly=true)
 
 and run `infra/gcp/install.sh --project <new-project-id>`, or paste this into
 any terminal with the [gcloud CLI](https://cloud.google.com/sdk/docs/install):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/620legal/OpenADLC/main/infra/gcp/install.sh | bash -s -- --project my-openadlc
+curl -fsSL https://raw.githubusercontent.com/orzelig/OpenADLC/main/infra/gcp/install.sh | bash -s -- --project my-openadlc
 ```
 
 Beside those confirmations, it asks you only who may open the console: you,
@@ -3103,8 +3103,8 @@ than the release recorded is said too, naming both, and changes nothing
 taken. Cloud Run pulls only from Artifact Registry, so the module makes a
 remote repository mirroring `https://ghcr.io`,
 `<name_prefix>-ghcr` in the install's region, and the services and the host
-pull through it, by digest: `ghcr.io/620legal/openadlc/service@sha256:…` is
-`<region>-docker.pkg.dev/<project>/<name_prefix>-ghcr/620legal/openadlc/service@sha256:…`.
+pull through it, by digest: `ghcr.io/orzelig/openadlc/service@sha256:…` is
+`<region>-docker.pkg.dev/<project>/<name_prefix>-ghcr/orzelig/openadlc/service@sha256:…`.
 A tag is never what is deployed. The bot image is the exception: it holds
 Claude Code, whose licence lets a person install it for their own use but not
 redistribute it, so a release holds none, and every install builds its own,
@@ -3769,8 +3769,8 @@ tags at the registry, as it always did.
 
 | Image | What it is |
 |---|---|
-| `ghcr.io/620legal/openadlc/service:<tag>` | The image the bridge and hostd both run, from `infra/local/Dockerfile.service`. Public |
-| `ghcr.io/620legal/openadlc/console:<tag>` | The console's image, from `infra/local/Dockerfile.console`. Public |
+| `ghcr.io/orzelig/openadlc/service:<tag>` | The image the bridge and hostd both run, from `infra/local/Dockerfile.service`. Public |
+| `ghcr.io/orzelig/openadlc/console:<tag>` | The console's image, from `infra/local/Dockerfile.console`. Public |
 
 There is no bot image in a release. The image each bot's container runs
 holds Claude Code, whose licence lets you install it for your own use, not
@@ -3799,14 +3799,14 @@ wrong. In a clone that has the tag:
 
 ```bash
 tag=v0.2.0
-gh release download "$tag" --repo 620legal/OpenADLC --dir "release-$tag"
+gh release download "$tag" --repo orzelig/OpenADLC --dir "release-$tag"
 cd "release-$tag"
 sha256sum -c SHA256SUMS                  # macOS: shasum -a 256 -c SHA256SUMS
 commit=$(git rev-parse "$tag^{commit}")
 gh attestation verify "openadlc-$tag.tar.gz" \
   --bundle "openadlc-$tag.tar.gz.sigstore.json" \
-  --repo 620legal/OpenADLC \
-  --cert-identity "https://github.com/620legal/OpenADLC/.github/workflows/release-build.yml@refs/heads/main" \
+  --repo orzelig/OpenADLC \
+  --cert-identity "https://github.com/orzelig/OpenADLC/.github/workflows/release-build.yml@refs/heads/main" \
   --source-ref "refs/tags/$tag" \
   --source-digest "$commit" \
   --deny-self-hosted-runners \
@@ -3827,7 +3827,46 @@ the release, which moves. With `--bundle` the check needs no GitHub sign-in:
 whose `gh attestation verify --help` lists `--source-digest` and
 `--cert-identity`. A fork's releases are its own `release-build.yml`'s, once
 the fork's `release.yml` calls it rather than this repository's: put the
-fork's name in place of `620legal/OpenADLC` in both places.
+fork's name in place of `orzelig/OpenADLC` in both places.
+
+**A release up to v0.1.43** was made before the repository moved from
+`620legal/OpenADLC` to `orzelig/OpenADLC`, and its attestation names the
+repository by the name it had then. Download it as above (GitHub moved the
+releases with the repository), but check it with `--repo 620legal/OpenADLC`
+and `--cert-identity
+"https://github.com/620legal/OpenADLC/.github/workflows/release-build.yml@refs/heads/main"`.
+A transfer does not move a container package, so its images stay at
+`ghcr.io/620legal/openadlc/{service,console}`, and GitHub's attestations API
+no longer answers for them under either name: read their bundles from the
+registry beside each image instead, where the release pushed them, with no
+sign-in. The registry keeps them under the tag `sha256-<hex>` of the image's
+digest, an index whose manifests each hold one bundle as their one layer:
+
+```bash
+tag=v0.1.43
+for image in service console; do
+  digest=$(jq -r --arg image "$image" '.images[$image]' images.json)
+  path="620legal/openadlc/$image"
+  token=$(curl -fsS "https://ghcr.io/token?scope=repository:$path:pull&service=ghcr.io" | jq -r .token)
+  : > "$image.sigstore.jsonl"
+  for manifest in $(curl -fsS -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.index.v1+json' \
+      "https://ghcr.io/v2/$path/manifests/sha256-${digest#sha256:}" \
+      | jq -r '.manifests[] | select(.artifactType == "application/vnd.dev.sigstore.bundle.v0.3+json") | .digest'); do
+    for layer in $(curl -fsS -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+        "https://ghcr.io/v2/$path/manifests/$manifest" | jq -r '.layers[].digest'); do
+      curl -fsSL -H "Authorization: Bearer $token" "https://ghcr.io/v2/$path/blobs/$layer" | jq -c . >> "$image.sigstore.jsonl"
+    done
+  done
+done
+```
+
+Then run the image check below with `oci://ghcr.io/620legal/openadlc/$image@$digest`
+and the same `--repo` and `--cert-identity` as for the archive. A cloud
+install does the same by itself (`releasePublishedUnder` and
+`registryAttestationBundles` in `packages/shared/src/self-update.ts`;
+[docs/adr/0105](adr/0105-a-release-is-found-under-the-name-it-was-published-under.md)),
+and holds both to the same repository id, 1408842359, as every later release:
+whoever takes the freed name has another.
 
 An image is checked by its digest, against the same signer, source and
 runner. In the same directory, which `sha256sum -c` has checked
@@ -3840,12 +3879,12 @@ tag=v0.2.0
 commit=$(git rev-parse "$tag^{commit}")
 for image in service console; do
   digest=$(jq -r --arg image "$image" '.images[$image]' images.json)
-  curl -fsS "https://api.github.com/repos/620legal/OpenADLC/attestations/sha256%3A${digest#sha256:}" \
+  curl -fsS "https://api.github.com/repos/orzelig/OpenADLC/attestations/sha256%3A${digest#sha256:}" \
     | jq -c '.attestations[].bundle' > "$image.sigstore.jsonl"
-  gh attestation verify "oci://ghcr.io/620legal/openadlc/$image@$digest" \
+  gh attestation verify "oci://ghcr.io/orzelig/openadlc/$image@$digest" \
     --bundle "$image.sigstore.jsonl" \
-    --repo 620legal/OpenADLC \
-    --cert-identity "https://github.com/620legal/OpenADLC/.github/workflows/release-build.yml@refs/heads/main" \
+    --repo orzelig/OpenADLC \
+    --cert-identity "https://github.com/orzelig/OpenADLC/.github/workflows/release-build.yml@refs/heads/main" \
     --source-ref "refs/tags/$tag" \
     --source-digest "$commit" \
     --deny-self-hosted-runners \
@@ -3869,7 +3908,7 @@ same attestations are in the registry beside each image, where the release
 also pushed them. An install runs the same command with `--format json`, and
 also reads back that the run behind every attestation was the push of the
 tag (`buildTrigger` is `push`) started by `release.yml` at it
-(`buildConfigURI` is `https://github.com/620legal/OpenADLC/.github/workflows/release.yml@refs/tags/<tag>`),
+(`buildConfigURI` is `https://github.com/orzelig/OpenADLC/.github/workflows/release.yml@refs/tags/<tag>`),
 which `publish` checks too before the release exists, with `gh` signed in
 nowhere, as an install's is. GitHub allows 60 requests an hour without a token
 to an address, and both runners and Cloud Run share theirs, so a throttle
@@ -4118,13 +4157,13 @@ with new work held, the audit entries, the card in Needs you), except here:
   without one to an address (one GitHub refuses is dropped for an anonymous
   ask); written one bundle a line
   to a file under `$OPENADLC_HOME/self-update/<tag>/`, and checked with `gh
-  attestation verify oci://ghcr.io/620legal/openadlc/<image>@<digest> --bundle
+  attestation verify oci://ghcr.io/orzelig/openadlc/<image>@<digest> --bundle
   <that file>` and the flags of [Checking a release](#checking-a-release),
   with `--format json` read back as for the archive. gh runs with no GitHub
   credential and an empty config of its own; `--bundle-from-oci` would have
   needed a sign-in. Nothing rolls unless both check out,
   and only the digest is ever deployed, as
-  `<mirror>/620legal/openadlc/<image>@<digest>`, never the tag. The bridge's
+  `<mirror>/orzelig/openadlc/<image>@<digest>`, never the tag. The bridge's
   image carries the GitHub CLI for this (`infra/local/Dockerfile.service`).
 - **A tag pushed again.** A tag of the release in use or of the next that
   names another digest at ghcr.io now than the release recorded is said on

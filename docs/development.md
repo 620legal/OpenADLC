@@ -459,9 +459,9 @@ repository admin):
 
 1. **The token.** Your Settings → Developer settings → Personal access tokens
    → Fine-grained tokens → Generate new token
-   ([filled in](https://github.com/settings/personal-access-tokens/new?name=OpenADLC+cut+release&description=Pushes+release+tags+from+cut-release.yml&target_name=620legal&expires_in=90&contents=write)):
-   resource owner `620legal`; **Only select repositories**,
-   `620legal/OpenADLC`; repository permission **Contents: Read and write**,
+   ([filled in](https://github.com/settings/personal-access-tokens/new?name=OpenADLC+cut+release&description=Pushes+release+tags+from+cut-release.yml&target_name=orzelig&expires_in=90&contents=write)):
+   resource owner `orzelig`; **Only select repositories**,
+   `orzelig/OpenADLC`; repository permission **Contents: Read and write**,
    which brings Metadata: Read-only, and nothing else; an expiry of 90 days
    or less, chosen on the form: the link fills in everything but the
    expiry, which GitHub leaves at "No expiration" whatever the link asks
@@ -518,9 +518,13 @@ repository admin:
   through a mirror of ghcr.io that has no GitHub account, so they must be
   public, and a package a workflow creates starts out private. After the
   first release with images has pushed them, open each package from the
-  repository's Packages list (`https://github.com/620legal/OpenADLC/pkgs/container/openadlc%2Fservice`,
+  repository's Packages list (`https://github.com/orzelig/OpenADLC/pkgs/container/openadlc%2Fservice`,
   and `openadlc%2Fconsole`), then Package settings, Danger Zone, Change
-  visibility, Public, and re-run the release. An organization that limits
+  visibility, Public, and re-run the release. A transfer of the repository
+  does not move its packages: releases up to v0.1.43 stay at
+  `ghcr.io/620legal/openadlc`, and the first release after the move to
+  `orzelig` (v0.1.44) creates new, private packages under `orzelig`, which
+  need this once more. An organization that limits
   package visibility (Organization settings, Packages) has to allow public
   ones. The workflow proves it by its effect: before every release `publish`
   asks ghcr.io for a pull token without signing in and fetches the pushed
