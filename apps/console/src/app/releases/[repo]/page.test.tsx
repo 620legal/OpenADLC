@@ -217,7 +217,7 @@ describe('a repository’s releases page', () => {
     expect(html).toMatch(/data-how-this-works="releases"[\s\S]*<button[^>]*aria-expanded="true"[^>]*>[\s\S]*How a release is cut/);
     expect(text).toContain('You approve a device code with your own GitHub account.');
     expect(html).toContain(
-      'href="https://github.com/620legal/OpenADLC/blob/main/docs/adr/0072-a-release-is-cut-by-an-approver-from-a-pinned-view-with-a-fresh-device-code-proof.md"',
+      'href="https://github.com/orzelig/OpenADLC/blob/main/docs/adr/0072-a-release-is-cut-by-an-approver-from-a-pinned-view-with-a-fresh-device-code-proof.md"',
     );
     expect(html.indexOf('data-how-this-works')).toBeLessThan(html.indexOf('data-cut'));
   });

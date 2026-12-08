@@ -71,7 +71,7 @@ describe('a host check run’s page', () => {
     expect(html).toMatch(/data-how-this-works="host-checks"[\s\S]*<button[^>]*aria-expanded="true"[^>]*>[\s\S]*How a host check works/);
     expect(html).toContain('The merge reads the bridge’s own record of the run');
     expect(html).toContain(
-      'href="https://github.com/620legal/OpenADLC/blob/main/docs/adr/0064-a-host-check-runs-as-its-own-account-and-the-merge-reads-the-bridges-record.md"',
+      'href="https://github.com/orzelig/OpenADLC/blob/main/docs/adr/0064-a-host-check-runs-as-its-own-account-and-the-merge-reads-the-bridges-record.md"',
     );
     expect(html.indexOf('data-how-this-works')).toBeLessThan(html.indexOf('data-host-check-facts'));
   });

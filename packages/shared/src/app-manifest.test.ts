@@ -80,8 +80,8 @@ describe('the app OpenADLC asks GitHub to create', () => {
   });
 
   it('links to the project’s home, whoever the install belongs to', () => {
-    expect(buildAppManifest(INPUT).url).toBe('https://github.com/620legal/OpenADLC');
-    expect(buildAppManifest({ ...INPUT, organization: 'acme' }).url).toBe('https://github.com/620legal/OpenADLC');
+    expect(buildAppManifest(INPUT).url).toBe('https://github.com/orzelig/OpenADLC');
+    expect(buildAppManifest({ ...INPUT, organization: 'acme' }).url).toBe('https://github.com/orzelig/OpenADLC');
   });
 
   it('leaves the webhook inactive until there is somewhere to deliver to', () => {
