@@ -744,6 +744,8 @@ describe('publish and build, run', () => {
    */
   const REPO = 'orzelig/OpenADLC';
   const SHA = 'a'.repeat(40);
+  // A release this workflow builds now is published under today's name, so its images are named at a tag after the move.
+  const NEXT = 'v0.2.0';
   const DIGESTS = { service: `sha256:${'1'.repeat(64)}`, console: `sha256:${'2'.repeat(64)}` } as const;
   const stepNamed = (job: string, name: string) => {
     const found = (build.jobs[job]?.steps ?? []).find((one) => one.name === name);
@@ -876,7 +878,7 @@ describe('publish and build, run', () => {
     const env = { REPO, SERVICE_DIGEST: DIGESTS.service, CONSOLE_DIGEST: DIGESTS.console };
     const named = run(found.run!, env);
     expect(named.status, named.said).toBe(0);
-    expect(named.outputs.trim().split('\n')).toEqual(RELEASE_IMAGES.flatMap((image) => [`${image}-name=${releaseImageName(REPO, image)}`, `${image}-digest=${DIGESTS[image]}`]));
+    expect(named.outputs.trim().split('\n')).toEqual(RELEASE_IMAGES.flatMap((image) => [`${image}-name=${releaseImageName(REPO, image, NEXT)}`, `${image}-digest=${DIGESTS[image]}`]));
     for (const digest of ['', 'latest', `sha256:${'a'.repeat(63)}`, `sha256:${'A'.repeat(64)}`, `${DIGESTS.console} x`, `sha256:${'a'.repeat(64)}; echo`]) {
       expect(run(found.run!, { ...env, CONSOLE_DIGEST: digest }).status, digest).not.toBe(0);
     }
@@ -898,7 +900,7 @@ describe('publish and build, run', () => {
   });
 
   const subject = (image: string) => `\${{ steps.images.outputs.${image}-name }}@\${{ steps.images.outputs.${image}-digest }}`;
-  const subjects = { SERVICE: `${releaseImageName(REPO, 'service')}@${DIGESTS.service}`, CONSOLE: `${releaseImageName(REPO, 'console')}@${DIGESTS.console}` };
+  const subjects = { SERVICE: `${releaseImageName(REPO, 'service', NEXT)}@${DIGESTS.service}`, CONSOLE: `${releaseImageName(REPO, 'console', NEXT)}@${DIGESTS.console}` };
   const certified = (fields: Record<string, string> = {}) => ({
     verificationResult: { signature: { certificate: { buildTrigger: 'push', buildConfigURI: `https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/v0.2.0`, ...fields } } },
   });
@@ -1006,7 +1008,7 @@ describe('publish and build, run', () => {
     const pulled = run(found.run!, { ...env, PUBLIC: 'yes', FOUND: 'yes' }, { stubs: { curl } });
     expect(pulled.status, pulled.said).toBe(0);
     for (const image of RELEASE_IMAGES) {
-      const path = releaseImageName(REPO, image).replace('ghcr.io/', '');
+      const path = releaseImageName(REPO, image, NEXT).replace('ghcr.io/', '');
       expect(pulled.asked).toContain(`https://ghcr.io/token?scope=repository:${path}:pull&service=ghcr.io`);
       expect(pulled.asked).toContain(`https://ghcr.io/v2/${path}/manifests/${DIGESTS[image]}`);
     }
