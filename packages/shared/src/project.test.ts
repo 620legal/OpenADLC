@@ -15,7 +15,7 @@ describe('where OpenADLC lives', () => {
   });
 
   it('is pinned to its repository id, which a namesake at a freed name cannot have', () => {
-    // 620legal/OpenADLC's id, as GitHub answers it and a release certificate carries it.
+    // OpenADLC's id (620legal/OpenADLC's, and orzelig/OpenADLC's since the transfer), as GitHub answers it and a release certificate carries it.
     expect(PROJECT_REPOSITORY_ID).toBe('1408842359');
   });
 });

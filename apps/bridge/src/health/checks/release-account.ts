@@ -5,7 +5,7 @@ export const RELEASE_ACCOUNT_CHECK = 'release-account';
 
 /** Where the steps are, in the detail and on the card's button. */
 export const RELEASE_ACCOUNT_DOCS = 'docs/self-hosting.md#the-release-account';
-export const RELEASE_ACCOUNT_DOCS_URL = `https://github.com/620legal/OpenADLC/blob/main/${RELEASE_ACCOUNT_DOCS}`;
+export const RELEASE_ACCOUNT_DOCS_URL = `https://github.com/orzelig/OpenADLC/blob/main/${RELEASE_ACCOUNT_DOCS}`;
 
 export interface ReleaseAccountReader {
   /** What hostd found when it tried the release account (`ReleaseAccount.probe`); `null` when hostd names none. */

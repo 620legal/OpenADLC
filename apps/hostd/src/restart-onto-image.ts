@@ -1,5 +1,5 @@
 import { closeSync, existsSync, fsyncSync, openSync, rmSync, writeSync } from 'node:fs';
-import { PROJECT_REPOSITORY, writeFileDurably } from '@openadlc/shared';
+import { PROJECT_REPOSITORY, releaseImagePaths, writeFileDurably } from '@openadlc/shared';
 
 /**
  * hostd moving onto a release's image, on a Google Cloud host.
@@ -53,10 +53,14 @@ export function releaseSourceFrom(env: NodeJS.ProcessEnv): ReleaseSource {
  * Why a reference is not the release's `service` image by digest in the
  * install's mirror, or null when it is: exactly
  * `<mirror>/<owner>/<repo>/service@sha256:<64 hex>`, which is what the unit
- * accepts. A tag is refused, since only the digest is what the bridge
- * checked; so is anything else the unit would refuse, which it would pass
- * over for its own image without a word. A host not given its mirror takes
- * any Artifact Registry remote repository named as the module names one.
+ * accepts, for any path a release of the repository may be under
+ * (`releaseImagePaths`): OpenADLC's releases up to v0.1.43 are at
+ * 620legal/openadlc, since a transfer does not move a package, and rolling
+ * back onto one names it there. A tag is refused, since only the digest is
+ * what the bridge checked; so is anything else the unit would refuse, which
+ * it would pass over for its own image without a word. A host not given its
+ * mirror takes any Artifact Registry remote repository named as the module
+ * names one.
  */
 export function mirrorDigestProblem(ref: unknown, source: ReleaseSource): string | null {
   if (typeof ref !== 'string' || ref.length === 0 || ref.length > 512) return 'service is not an image reference';
@@ -64,8 +68,9 @@ export function mirrorDigestProblem(ref: unknown, source: ReleaseSource): string
   const at = ref.lastIndexOf('@');
   if (at < 0 || !DIGEST.test(ref.slice(at + 1))) return `${ref} is not pinned to a sha256 digest`;
   const name = ref.slice(0, at);
-  const path = `/${source.repo}/service`;
-  if (!name.endsWith(path)) return `${ref} is not ${source.repo}'s service image, which hostd runs`;
+  const paths = releaseImagePaths(source.repo).map((repo) => `/${repo}/service`);
+  const path = paths.find((one) => name.endsWith(one));
+  if (!path) return `${ref} is not ${source.repo}'s service image, which hostd runs: it is under ${paths.map((one) => `<mirror>${one}`).join(' or ')}`;
   const mirror = name.slice(0, -path.length);
   if (source.mirror ? mirror !== source.mirror : !MIRROR.test(mirror)) {
     return `${ref} is not in this install's release mirror, ${source.mirror ?? '<region>-docker.pkg.dev/<project>/<name prefix>-ghcr'}`;

@@ -6,10 +6,16 @@ import {
   attestationRunProblem,
   DEFAULT_PORTS,
   IMAGE_DIGEST,
+  IMAGE_ATTESTATIONS_LIMIT,
   imageAttestationCheckArgs,
   imageAttestationsUrl,
   ONE_RELEASE_AT_A_TIME,
   PROJECT_REPOSITORY,
+  publishedUnderFormerName,
+  registryAttestationBundles,
+  releaseImagePath,
+  releaseImagePaths,
+  releasePublishedUnder,
   RELEASE_CHECKSUMS,
   RELEASE_IMAGE_DIGESTS,
   RELEASE_IMAGE_REGISTRY,
@@ -194,11 +200,13 @@ function capital(text: string): string {
  * release once hostd came up on it), and only then for the module's
  * `hostd_image`. So a release image goes back by writing it into the file,
  * and the module's own image (a tag, on a fresh install) only by removing
- * both files.
+ * both files. A release image may be under any name the release repository
+ * published under (`releaseImagePaths`), as the unit takes it: what the host
+ * ran before a roll can be a release from before a transfer.
  */
 function hostBack(previous: string | null, install: CloudInstall): string {
-  const release = `${install.mirror}/${install.repo.toLowerCase()}/service@`;
-  if (previous?.startsWith(release) && /@sha256:[0-9a-f]{64}$/.test(previous)) {
+  const released = releaseImagePaths(install.repo).some((path) => previous?.startsWith(`${install.mirror}/${path}/service@`));
+  if (previous && released && /@sha256:[0-9a-f]{64}$/.test(previous)) {
     return `the host onto ${previous} (on the host: sudo sh -c 'echo ${previous} > /var/lib/openadlc/hostd-image' && sudo systemctl restart openadlc-hostd${NOT_RENAMED})`;
   }
   return `the host onto the module's hostd_image${previous ? `, ${previous}` : ''} (on the host: sudo rm -f /var/lib/openadlc/hostd-image /var/lib/openadlc/hostd-image.started && sudo systemctl restart openadlc-hostd; removing only the first starts it on the image it last ran, the new release${NOT_RENAMED})`;
@@ -379,8 +387,6 @@ export function imageCheckEnv(configDir: string, env: NodeJS.ProcessEnv = proces
   return out;
 }
 
-/** How big an image's attestations may be: a bundle is some kilobytes, and a digest has a few. */
-const ATTESTATIONS_LIMIT = 4 * 1024 * 1024;
 
 /** How big `SHA256SUMS` and `images.json` may be: a line a file, and two digests. */
 const RECORD_LIMIT = 64 * 1024;
@@ -420,21 +426,21 @@ export class CloudUpdate {
 
   // ---------------------------------------------------------------- the registry
 
-  /** An image in the install's mirror, which is where Cloud Run and the host pull it from. */
-  mirrorRef(repo: string, image: ReleaseImage, digest: string): string {
-    return `${this.install.mirror}/${releaseImageName(repo, image).slice(RELEASE_IMAGE_REGISTRY.length + 1)}@${digest}`;
+  /** A release's image in the install's mirror, which is where Cloud Run and the host pull it from, under the name the release published it under. */
+  mirrorRef(repo: string, image: ReleaseImage, tag: string, digest: string): string {
+    return `${this.install.mirror}/${releaseImagePath(repo, image, tag)}@${digest}`;
   }
 
   /**
-   * The digest of the manifest at a reference, a tag or a digest, asked with
-   * an anonymous pull token, as for any public image, and taken from the
-   * manifest's own bytes: the header that also says it is the registry's
-   * word, and has to agree.
+   * The digest of the manifest of release `tag`'s image at a reference, the
+   * tag or a digest, asked with an anonymous pull token, as for any public
+   * image, and taken from the manifest's own bytes: the header that also says
+   * it is the registry's word, and has to agree.
    */
-  private async manifestDigest(repo: string, image: ReleaseImage, reference: string): Promise<string> {
+  private async manifestDigest(repo: string, image: ReleaseImage, tag: string, reference: string): Promise<string> {
     const byDigest = IMAGE_DIGEST.test(reference);
-    const ref = byDigest ? `${releaseImageName(repo, image)}@${reference}` : releaseImageRef(repo, image, reference);
-    const path = releaseImageName(repo, image).slice(RELEASE_IMAGE_REGISTRY.length + 1);
+    const ref = byDigest ? `${releaseImageName(repo, image, tag)}@${reference}` : releaseImageRef(repo, image, reference);
+    const path = releaseImagePath(repo, image, tag);
     const grant = await this.deps.fetch(`https://${RELEASE_IMAGE_REGISTRY}/token?service=${RELEASE_IMAGE_REGISTRY}&scope=${encodeURIComponent(`repository:${path}:pull`)}`, {
       headers: { 'user-agent': 'openadlc-self-update' },
       signal: AbortSignal.timeout(30_000),
@@ -459,7 +465,7 @@ export class CloudUpdate {
 
   /** The digest a release's tag names at the registry now, asked every time: a tag can be pushed again. */
   tagDigest(repo: string, image: ReleaseImage, tag: string): Promise<string> {
-    return this.manifestDigest(repo, image, tag);
+    return this.manifestDigest(repo, image, tag, tag);
   }
 
   /** The digest a release's tag names, for a release from before releases recorded their digests: asked once, as it always was. */
@@ -478,8 +484,8 @@ export class CloudUpdate {
    * it. A version deleted from the package since is refused here, before
    * anything rolls, rather than by Cloud Run or the host mid-roll.
    */
-  async pullable(repo: string, image: ReleaseImage, digest: string): Promise<void> {
-    const served = await this.manifestDigest(repo, image, digest);
+  async pullable(repo: string, image: ReleaseImage, tag: string, digest: string): Promise<void> {
+    const served = await this.manifestDigest(repo, image, tag, digest);
     if (served !== digest) throw new Error(`the registry served a manifest whose digest is ${served} for ${digest}`);
   }
 
@@ -552,8 +558,8 @@ export class CloudUpdate {
       let digest: string;
       if (recorded) {
         digest = recorded[image];
-        await this.pullable(repo, image, digest).catch((error: unknown) => {
-          throw new Error(`${releaseImageName(repo, image)}@${digest}, the ${image} image ${tag} recorded, cannot be pulled: ${message(error)}, so nothing is rolled`);
+        await this.pullable(repo, image, tag, digest).catch((error: unknown) => {
+          throw new Error(`${releaseImageName(repo, image, tag)}@${digest}, the ${image} image ${tag} recorded, cannot be pulled: ${message(error)}, so nothing is rolled`);
         });
       } else {
         digest = await this.resolveDigest(repo, image, tag).catch((error: unknown) => {
@@ -562,7 +568,7 @@ export class CloudUpdate {
       }
       const problem = await this.checkImage(repo, image, digest, tag, commit, repositoryId);
       if (problem) throw new Error(`${problem}, so nothing is rolled`);
-      refs[image] = this.mirrorRef(repo, image, digest);
+      refs[image] = this.mirrorRef(repo, image, tag, digest);
     }
     const moved = recorded ? await this.movedTags(repo, release).catch(() => []) : [];
     return { images: refs as CloudImages, moved };
@@ -579,14 +585,20 @@ export class CloudUpdate {
    * names `repositoryId` as the repository it was made in.
    */
   async checkImage(repo: string, image: ReleaseImage, digest: string, tag: string, commit: string, repositoryId: ExpectedRepositoryId): Promise<string | null> {
-    const subject = `${releaseImageName(repo, image)}@${digest}`;
+    const subject = `${releaseImageName(repo, image, tag)}@${digest}`;
+    // A release published under a name the repository no longer has keeps its
+    // bundles only beside its image: GitHub's API answers 404 for it by either name.
+    const fromRegistry = publishedUnderFormerName(repo, tag);
+    const where = fromRegistry ? RELEASE_IMAGE_REGISTRY : 'GitHub';
     let bundles: string[];
     try {
-      bundles = await this.attestationBundles(repo, digest);
+      bundles = fromRegistry
+        ? await registryAttestationBundles({ path: releaseImagePath(repo, image, tag), digest, get: (url, headers) => this.registryGet(url, headers) })
+        : await this.attestationBundles(releasePublishedUnder(repo, tag), digest);
     } catch (error) {
-      return `could not read ${subject}'s attestations from GitHub: ${message(error)}`;
+      return `could not read ${subject}'s attestations from ${where}: ${message(error)}`;
     }
-    if (bundles.length === 0) return `GitHub has no attestation of ${subject}`;
+    if (bundles.length === 0) return `${where} has no attestation of ${subject}`;
     // The run's own directory (`selfUpdatePaths(home, tag).root`).
     const root = join(this.deps.workRoot, tag);
     mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -615,6 +627,18 @@ export class CloudUpdate {
   }
 
   /**
+   * A GET of the registry for `registryAttestationBundles`, carrying only the
+   * headers it gives (the registry's own anonymous pull token), bounded in
+   * time and size: never the token the bridge reads GitHub with.
+   */
+  private async registryGet(url: string, headers: Record<string, string>): Promise<{ status: number; body: Buffer }> {
+    const response = await this.deps.fetch(url, { redirect: 'follow', headers: { ...headers, 'user-agent': 'openadlc-self-update' }, signal: AbortSignal.timeout(30_000) });
+    const declared = Number(response.headers.get('content-length') ?? '0');
+    if (declared > IMAGE_ATTESTATIONS_LIMIT) throw new Error(`${url} is ${declared} bytes, more than an image's attestations are`);
+    return { status: response.status, body: Buffer.from(await response.arrayBuffer()) };
+  }
+
+  /**
    * Every attestation bundle GitHub keeps for a digest, each as one line of
    * JSON. Asked with the token the bridge reads GitHub with, when it has one:
    * Cloud Run's egress shares Google's addresses, and GitHub allows 60
@@ -640,9 +664,9 @@ export class CloudUpdate {
     if (response.status === 404) return [];
     if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
     const declared = Number(response.headers.get('content-length') ?? '0');
-    if (declared > ATTESTATIONS_LIMIT) throw new Error(`its answer is ${declared} bytes, more than an image's attestations are`);
+    if (declared > IMAGE_ATTESTATIONS_LIMIT) throw new Error(`its answer is ${declared} bytes, more than an image's attestations are`);
     const text = await response.text();
-    if (Buffer.byteLength(text) > ATTESTATIONS_LIMIT) throw new Error(`its answer is more than ${ATTESTATIONS_LIMIT} bytes, more than an image's attestations are`);
+    if (Buffer.byteLength(text) > IMAGE_ATTESTATIONS_LIMIT) throw new Error(`its answer is more than ${IMAGE_ATTESTATIONS_LIMIT} bytes, more than an image's attestations are`);
     const body = JSON.parse(text) as { attestations?: { bundle?: unknown }[] };
     return (body.attestations ?? []).filter((one) => one && typeof one.bundle === 'object' && one.bundle !== null).map((one) => JSON.stringify(one.bundle));
   }

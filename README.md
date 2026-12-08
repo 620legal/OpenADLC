@@ -7,8 +7,8 @@
 <p align="center"><b>Use your subscription or an API key: your choice.</b></p>
 
 <p align="center">
-  <a href="https://github.com/620legal/OpenADLC/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/620legal/OpenADLC?label=release&color=2ea44f"></a>
-  <a href="https://github.com/620legal/OpenADLC/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/620legal/OpenADLC/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/orzelig/OpenADLC/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/orzelig/OpenADLC?label=release&color=2ea44f"></a>
+  <a href="https://github.com/orzelig/OpenADLC/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/orzelig/OpenADLC/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
 
@@ -59,20 +59,20 @@ A real change from this repository. A pull request had sat for 21 hours because 
 
 | Step | Who | On GitHub |
 |---|---|---|
-| **Request** | A person: start a round the builder was too busy for as soon as it has room | [#273](https://github.com/620legal/OpenADLC/issues/273) |
-| **Intake** | Asks one question, then rewrites the issue for the person's OK | [#273](https://github.com/620legal/OpenADLC/issues/273) |
-| **Design** | system-engineer: where the round is turned away, and what records it | [design](https://github.com/620legal/OpenADLC/issues/273#issuecomment-6777162208) |
-| **Build** | builder: the change, its tests, `make ci` green | [#278](https://github.com/620legal/OpenADLC/pull/278) |
-| **Review** | Second and security reviewers advise; the lead asks for one change, then approves | [second](https://github.com/620legal/OpenADLC/pull/278#pullrequestreview-5848303309) · [security](https://github.com/620legal/OpenADLC/pull/278#pullrequestreview-5848324164) · [lead](https://github.com/620legal/OpenADLC/pull/278#pullrequestreview-5848600966) |
-| **Merge** | The GitHub App, once CI passed on the commit that lands | [b81e460](https://github.com/620legal/OpenADLC/commit/b81e460) |
-| **Release** | A person cuts it | [v0.1.29](https://github.com/620legal/OpenADLC/releases/tag/v0.1.29) |
+| **Request** | A person: start a round the builder was too busy for as soon as it has room | [#273](https://github.com/orzelig/OpenADLC/issues/273) |
+| **Intake** | Asks one question, then rewrites the issue for the person's OK | [#273](https://github.com/orzelig/OpenADLC/issues/273) |
+| **Design** | system-engineer: where the round is turned away, and what records it | [design](https://github.com/orzelig/OpenADLC/issues/273#issuecomment-6777162208) |
+| **Build** | builder: the change, its tests, `make ci` green | [#278](https://github.com/orzelig/OpenADLC/pull/278) |
+| **Review** | Second and security reviewers advise; the lead asks for one change, then approves | [second](https://github.com/orzelig/OpenADLC/pull/278#pullrequestreview-5848303309) · [security](https://github.com/orzelig/OpenADLC/pull/278#pullrequestreview-5848324164) · [lead](https://github.com/orzelig/OpenADLC/pull/278#pullrequestreview-5848600966) |
+| **Merge** | The GitHub App, once CI passed on the commit that lands | [b81e460](https://github.com/orzelig/OpenADLC/commit/b81e460) |
+| **Release** | A person cuts it | [v0.1.29](https://github.com/orzelig/OpenADLC/releases/tag/v0.1.29) |
 
 ## Quick start
 
 **On a laptop** (macOS, Linux, or Windows with WSL 2):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/620legal/OpenADLC/main/infra/local/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/orzelig/OpenADLC/main/infra/local/install.sh | bash
 ```
 
 It lists what the machine is missing and asks before installing anything. Then it starts OpenADLC and opens the console. The console walks you through the rest and checks each step: a GitHub App, the crew's GitHub accounts, a model account (Anthropic, OpenAI or xAI) and a repository. Then press **New request**.
@@ -80,7 +80,7 @@ It lists what the machine is missing and asks before installing anything. Then i
 **In Google Cloud** (Cloud Run, Cloud SQL, and IAP in front of the console):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/620legal/OpenADLC/main/infra/gcp/install.sh | bash -s -- --project my-openadlc
+curl -fsSL https://raw.githubusercontent.com/orzelig/OpenADLC/main/infra/gcp/install.sh | bash -s -- --project my-openadlc
 ```
 
 **Your models, your choice.** Connect an API key, or sign in with a Claude, ChatGPT or Grok subscription you already have, from the console; each seat can use either. A subscription runs under its provider's consumer terms, so check them first ([Subscriptions](docs/self-hosting.md#subscriptions)).
@@ -112,7 +112,7 @@ The details are in the [security model](docs/security.md).
 
 ## More
 
-[Architecture](docs/architecture.md) · [Self-hosting](docs/self-hosting.md) · [Configuration](docs/configuration.md) · [CLI](docs/cli.md) · [Security](docs/security.md) · [Troubleshooting](docs/troubleshooting.md) · [Developing](docs/development.md) · [Extending](docs/extending.md) · [Releases](https://github.com/620legal/OpenADLC/releases)
+[Architecture](docs/architecture.md) · [Self-hosting](docs/self-hosting.md) · [Configuration](docs/configuration.md) · [CLI](docs/cli.md) · [Security](docs/security.md) · [Troubleshooting](docs/troubleshooting.md) · [Developing](docs/development.md) · [Extending](docs/extending.md) · [Releases](https://github.com/orzelig/OpenADLC/releases)
 
 OpenADLC is at 0.1.x and releases several times a week. 620 Legal builds its software with it, this repository included. To contribute, file an issue and the crew picks it up (see [CONTRIBUTING](.github/CONTRIBUTING.md)). Report security issues privately ([SECURITY](.github/SECURITY.md)).
 

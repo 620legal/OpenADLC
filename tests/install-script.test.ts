@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PROJECT_REPOSITORY, PROJECT_URL } from '@openadlc/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 /**
@@ -112,8 +113,18 @@ describe('the one-command install', () => {
     const { status, out } = install(['--dry-run'], { piped: true });
 
     expect(status, out).toBe(0);
-    expect(out).toContain(`would run: git clone --quiet --branch main https://github.com/620legal/OpenADLC.git ${join(work, 'OpenADLC')}`);
+    // The project's address now (PROJECT_URL), not the name it had before the transfer.
+    expect(out).toContain(`would run: git clone --quiet --branch main ${PROJECT_URL}.git ${join(work, 'OpenADLC')}`);
     expect(out).not.toContain('Using the checkout at');
+  });
+
+  it('names the project’s address now in both install scripts, for the clone and the one-liner', () => {
+    for (const script of ['infra/local/install.sh', 'infra/gcp/install.sh']) {
+      const text = readFileSync(join(ROOT, script), 'utf8');
+      expect(text, script).toContain(`repo_url="\${OPENADLC_REPO:-${PROJECT_URL}.git}"`);
+      expect(text, script).toContain(`curl -fsSL https://raw.githubusercontent.com/${PROJECT_REPOSITORY}/main/${script} | bash`);
+      expect(text, script).not.toContain('620legal');
+    }
   });
 
   it('builds and writes the install without starting it, when told not to start', () => {

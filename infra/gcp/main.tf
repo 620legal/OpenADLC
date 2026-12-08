@@ -169,10 +169,12 @@ locals {
       # What an update may name in the host's image file: this install's
       # release `service` image (RELEASE_IMAGES in
       # packages/shared/src/self-update.ts) through its own mirror, and
-      # nothing else on ghcr.io, which the mirror would pull as readily.
-      hostd_release_image = "${local.release_image_path}/service"
-      release_mirror      = local.release_mirror
-      release_repository  = var.release_repository
+      # nothing else on ghcr.io, which the mirror would pull as readily. One
+      # path for each name the release repository published under, space
+      # separated (local.release_image_paths).
+      hostd_release_images = join(" ", [for path in local.release_image_paths : "${local.release_mirror}/${path}/service"])
+      release_mirror       = local.release_mirror
+      release_repository   = var.release_repository
     }
   )
 
@@ -670,8 +672,8 @@ resource "google_secret_manager_secret_version" "database_ca" {
 # Artifact Registry. So the module mirrors ghcr.io in a remote repository, and
 # the two services and hostd pull a release through it, always by digest:
 #
-#   ghcr.io/620legal/openadlc/service@sha256:…
-#   <region>-docker.pkg.dev/<project>/<name_prefix>-ghcr/620legal/openadlc/service@sha256:…
+#   ghcr.io/orzelig/openadlc/service@sha256:…
+#   <region>-docker.pkg.dev/<project>/<name_prefix>-ghcr/orzelig/openadlc/service@sha256:…
 #
 # A digest names the same bytes through either, so the image whose attestation
 # `gh attestation verify` checked on ghcr.io is the one that runs. The mirror
@@ -679,12 +681,24 @@ resource "google_secret_manager_secret_version" "database_ca" {
 # since a release's packages are public, and keeps it. The bot image is no
 # release's: it holds Claude Code, which may not be redistributed, so each
 # install builds its own (bot_image).
+#
+# A transfer does not move a container package: OpenADLC's releases up to
+# v0.1.43 are at ghcr.io/620legal/openadlc, the ones after at
+# ghcr.io/orzelig/openadlc (PROJECT_FORMER_REPOSITORIES in
+# packages/shared/src/project.ts, docs/adr/0105). So an install of OpenADLC's
+# own releases takes a release image under any of its names, and a fork's
+# only under its own.
 
 locals {
   # The mirror up to and including its name, as the bridge is told it
   # (OPENADLC_RELEASE_MIRROR) and `openadlc cloud` works it out.
-  release_mirror     = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.ghcr.repository_id}"
-  release_image_path = "${local.release_mirror}/${lower(var.release_repository)}"
+  release_mirror = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.ghcr.repository_id}"
+  # OpenADLC's own repository, by its name now and then each former name:
+  # PROJECT_REPOSITORY and PROJECT_FORMER_REPOSITORIES, held equal by
+  # tests/cloud-module.test.ts. A later rename adds a name here.
+  project_repositories = ["orzelig/OpenADLC", "620legal/OpenADLC"]
+  # The paths on ghcr.io, in lower case, a release image of release_repository may be under (releaseImagePaths).
+  release_image_paths = contains([for name in local.project_repositories : lower(name)], lower(var.release_repository)) ? [for name in local.project_repositories : lower(name)] : [lower(var.release_repository)]
 
   # Written out rather than read from the services, which name themselves
   # with them: the bridge is told both names, and its own would be a cycle.

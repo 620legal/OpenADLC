@@ -208,7 +208,7 @@ const RELEASE_FIELDS: { name: Exclude<keyof ReleaseSetting, 'timeoutMinutes'>; l
 ];
 
 /** Where the release account is set up. */
-const RELEASE_ACCOUNT_DOCS = 'https://github.com/620legal/OpenADLC/blob/main/docs/self-hosting.md#the-release-account';
+const RELEASE_ACCOUNT_DOCS = 'https://github.com/orzelig/OpenADLC/blob/main/docs/self-hosting.md#the-release-account';
 
 /**
  * A repository's release recipe (#343, #344, docs/adr/0070): what the release

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SettingKey } from '@openadlc/db';
-import { releaseAssets, selfUpdatePaths, type SelfUpdateLast, type SelfUpdateRun } from '@openadlc/shared';
+import { PROJECT_REPOSITORY_ID, releaseAssets, selfUpdatePaths, type SelfUpdateLast, type SelfUpdateRun } from '@openadlc/shared';
 
 vi.mock('@openadlc/db', () => ({ audit: vi.fn(), settings: {} }));
 // Each test makes and clones real repositories: a second on an idle machine,
@@ -1005,6 +1005,51 @@ describe('the repository’s id', () => {
     const view = await update.view();
     expect(view.repositoryMove).toEqual({ from: REPO, to: 'acme-new/openadlc', id: String(REPO_ID), checkout: fixture.checkout });
     expect(view.repositoryId).toMatchObject({ id: String(REPO_ID), source: 'recorded', tag: 'v0.1.0' });
+  });
+
+  describe('a checkout cloned before OpenADLC’s transfer, whose origin still says 620legal/OpenADLC', () => {
+    /** The checkout as cloned from 620legal/OpenADLC, with GitHub answering that name as it does since the transfer, or as a namesake would. */
+    const formerName = (answer: { full_name: string; id: number }, record?: string) => {
+      git(fixture.checkout, 'remote', 'set-url', 'origin', 'https://github.com/620legal/OpenADLC.git');
+      git(fixture.checkout, 'config', `url.${fixture.origin}.insteadOf`, 'https://github.com/620legal/OpenADLC.git');
+      // A record a namesake could have left, for the former name with its own id: never read for the project.
+      if (record) fixture.settings.selfUpdateRepository = record;
+      fixture.gh.repoId = PROJECT_REPOSITORY_ID;
+      const files = new Map(fixture.files);
+      return new SelfUpdate({
+        ...(updater(fixture) as unknown as { deps: object }).deps,
+        fetch: (async (input: string | URL | Request) => {
+          const url = String(input);
+          if (url === 'https://api.github.com/repos/620legal/OpenADLC') return Response.json(answer);
+          if (url === `https://api.github.com/repos/${answer.full_name}/releases?per_page=30`) return Response.json(fixture.releases);
+          if (url.startsWith(`https://api.github.com/repos/${answer.full_name}/commits/`)) return Response.json({ sha: fixture.release });
+          const download = new RegExp(`^https://github\\.com/${answer.full_name}/releases/download/([^/]+)/(.+)$`).exec(url);
+          const body = download ? files.get(decodeURIComponent(download[2]!)) : undefined;
+          return body ? new Response(body) : new Response('not found', { status: 404 });
+        }) as typeof fetch,
+      } as never);
+    };
+
+    it('is held to OpenADLC’s own id, follows the move, and checks a release after it under the new name', async () => {
+      fixture.live = [{ id: 't1', bot: 'builder', subjectRef: 'openadlc#12', kind: 'build' }];
+      const update = formerName({ full_name: 'orzelig/OpenADLC', id: Number(PROJECT_REPOSITORY_ID) }, recordFor('620legal/openadlc', '42'));
+      await update.start({ trigger: 'console', actor: 'jane@example.com' });
+      await until(() => run()?.phase === 'waiting');
+      const verify = downloads()[0];
+      expect(verify?.args[verify.args.indexOf('--repo') + 1]).toBe('orzelig/OpenADLC');
+      expect(verify?.args).toContain('https://github.com/orzelig/OpenADLC/.github/workflows/release-build.yml@refs/heads/main');
+      const view = await update.view();
+      expect(view.repositoryId).toMatchObject({ id: PROJECT_REPOSITORY_ID, source: 'project' });
+      expect(view.repositoryMove).toEqual({ from: '620legal/OpenADLC', to: 'orzelig/OpenADLC', id: PROJECT_REPOSITORY_ID, checkout: fixture.checkout });
+    });
+
+    it('refuses a namesake that took the freed name, by OpenADLC’s own id, whatever was recorded for the name', async () => {
+      const update = formerName({ full_name: '620legal/OpenADLC', id: 999_001 }, recordFor('620legal/openadlc', '999001'));
+      await update.start({ trigger: 'console', actor: 'jane@example.com' });
+      expect(last()).toMatchObject({ state: 'failed', step: 'releases' });
+      expect(last()?.reason).toMatch(/GitHub answers 620legal\/OpenADLC with repository id 999001, and 620legal\/OpenADLC is expected to be repository id 1408842359 \(OpenADLC's own repository id, pinned in its code\)/);
+      expect(downloads()).toEqual([]);
+    });
   });
 
   it('refuses another repository under a new name when no id is recorded to tell a move by', async () => {

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PROJECT_REPOSITORY, RELEASE_IMAGES, releaseImageName } from '@openadlc/shared';
+import { PROJECT_FORMER_REPOSITORIES, PROJECT_REPOSITORY, RELEASE_IMAGES, releaseImageName, releaseImagePaths } from '@openadlc/shared';
 import { afterAll, describe, expect, it } from 'vitest';
 
 /**
@@ -101,7 +101,9 @@ afterAll(() => {
 });
 
 const MIRROR = 'us-central1-docker.pkg.dev/acme-openadlc/openadlc-ghcr';
-const HOSTD_RELEASE = `${MIRROR}/620legal/openadlc/service`;
+const HOSTD_RELEASE = `${MIRROR}/orzelig/openadlc/service`;
+/** Where the module tells an install of OpenADLC's own releases a release's hostd may be: under every name the project published under. */
+const HOSTD_RELEASES = releaseImagePaths(PROJECT_REPOSITORY).map((path) => `${MIRROR}/${path}/service`);
 const digest = (hex: string) => `sha256:${hex.repeat(64 / hex.length)}`;
 
 /**
@@ -112,7 +114,7 @@ const digest = (hex: string) => `sha256:${hex.repeat(64 / hex.length)}`;
  */
 function hostStart(
   written: string | undefined,
-  docker: { present?: string[]; unpullable?: string[]; hostdImage?: string; started?: string } = {},
+  docker: { present?: string[]; unpullable?: string[]; hostdImage?: string; started?: string; releases?: string[] } = {},
 ): { status: number | null; said: string; hostd: string | null; docker: string[]; chowned: string[]; file: { text: string; mode: number } | null } {
   const work = mkdtempSync(join(tmpdir(), 'openadlc-host-images-'));
   scratch.push(work);
@@ -144,7 +146,7 @@ esac`,
   );
   stub('chown', `echo "$*" >> '${join(work, 'chown.log')}'`);
   const script = rendered(writtenFile('/etc/openadlc/hostd-image.sh'), {
-    hostd_release_image: HOSTD_RELEASE,
+    hostd_release_images: (docker.releases ?? HOSTD_RELEASES).join(' '),
     hostd_image: docker.hostdImage ?? 'registry/hostd:latest',
   })
     .split('/var/lib/openadlc')
@@ -1200,13 +1202,13 @@ describe('the images a release publishes, through a mirror of ghcr.io', () => {
   });
 
   it('names an image under the mirror as the shared contract names it on ghcr.io', () => {
-    // ghcr.io/620legal/openadlc/service@d is pulled as <mirror>/620legal/openadlc/service@d.
+    // ghcr.io/orzelig/openadlc/service@d is pulled as <mirror>/orzelig/openadlc/service@d.
+    expect(mainTf).toContain('release_mirror = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.ghcr.repository_id}"');
     expect(mainTf).toContain(
-      'release_mirror     = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.ghcr.repository_id}"',
+      'release_image_paths = contains([for name in local.project_repositories : lower(name)], lower(var.release_repository)) ? [for name in local.project_repositories : lower(name)] : [lower(var.release_repository)]',
     );
-    expect(mainTf).toContain('release_image_path = "${local.release_mirror}/${lower(var.release_repository)}"');
-    expect(releaseImageName('620legal/OpenADLC', 'service')).toBe('ghcr.io/620legal/openadlc/service');
-    const hostd = /hostd_release_image\s*=\s*"\$\{local\.release_image_path\}\/([a-z]+)"/.exec(mainTf)?.[1];
+    expect(releaseImageName(PROJECT_REPOSITORY, 'service', 'v0.1.44')).toBe('ghcr.io/orzelig/openadlc/service');
+    const hostd = /hostd_release_images\s*=\s*join\(" ", \[for path in local\.release_image_paths : "\$\{local\.release_mirror\}\/\$\{path\}\/([a-z]+)"\]\)/.exec(mainTf)?.[1];
     expect(hostd).toBe('service');
     expect(RELEASE_IMAGES).toContain(hostd);
     // No bot image: a release holds none, and the host keeps bot_image.
@@ -1282,7 +1284,11 @@ describe('what the bridge is told about the install it updates', () => {
     // accepts, another's images.
     const repo = /variable "release_repository" \{[\s\S]*?\n\}/.exec(variablesTf)?.[0] ?? '';
     expect(/default\s*=\s*"([^"]*)"/.exec(repo)?.[1]).toBe(PROJECT_REPOSITORY);
+    expect(repo).toContain(`such as ${PROJECT_REPOSITORY}.`);
     expect(repo).toContain('validation {');
+    // And every name it had, in order, so the host takes an older release's image where it was published.
+    const names = /project_repositories = \[([^\]]*)\]/.exec(mainTf)?.[1] ?? '';
+    expect([...names.matchAll(/"([^"]+)"/g)].map((match) => match[1])).toEqual([PROJECT_REPOSITORY, ...PROJECT_FORMER_REPOSITORIES.map((former) => former.repository)]);
     // The id a release's attestation must name: digits or empty, as the bridge
     // reads OPENADLC_RELEASE_REPO_ID, and empty by default, so a module applied
     // without it leaves the bridge on its own record.
@@ -1359,7 +1365,7 @@ describe('the host’s cloud-init as a template', () => {
     // then fails on it, or a misspelt one renders as nothing on the host.
     const call = mainTf.slice(mainTf.indexOf('"${path.module}/cloud-init/host.yaml"'), mainTf.indexOf('\n  )', mainTf.indexOf('cloud-init/host.yaml')));
     const given = [...call.matchAll(/^\s{6}([a-z_]+)\s*=/gm)].map((match) => match[1]!);
-    expect(given).toEqual(expect.arrayContaining(['hostd_release_image', 'release_mirror', 'release_repository']));
+    expect(given).toEqual(expect.arrayContaining(['hostd_release_images', 'release_mirror', 'release_repository']));
     expect(() => rendered(cloudInit, Object.fromEntries(given.map((name) => [name, `<${name}>`])))).not.toThrow();
   });
 });
@@ -1427,6 +1433,22 @@ describe('the image hostd starts on', () => {
     expect(hostStart(named).hostd).toBe(named);
   });
 
+  it('is a release from before the transfer, under the name it was published under, for OpenADLC’s own releases only', () => {
+    // A transfer does not move a container package: rolling back onto v0.1.43 names ghcr.io/620legal/openadlc's image.
+    const older = `${MIRROR}/620legal/openadlc/service@${digest('e')}`;
+    const back = hostStart(`${older}\n`, { present: [older] });
+    expect(back.status, back.said).toBe(0);
+    expect(back.hostd).toBe(older);
+    // A fork's module lists only its own path, and passes the project's former one over.
+    const fork = hostStart(`${older}\n`, { present: [older], releases: [`${MIRROR}/someone/fork/service`] });
+    expect(fork.status, fork.said).toBe(0);
+    expect(fork.hostd).toBe('registry/hostd:latest');
+    expect(fork.said).toContain('hostd-image does not name');
+    // Nor does a path that only starts like one of the listed ones count.
+    const longer = hostStart(`${MIRROR}/620legal/openadlc/service-x@${digest('e')}\n`);
+    expect(longer.hostd).toBe('registry/hostd:latest');
+  });
+
   it('is the module’s, quietly, for the empty file no update has written yet', () => {
     const started = hostStart('');
     expect(started.status, started.said).toBe(0);
@@ -1438,8 +1460,8 @@ describe('the image hostd starts on', () => {
     ['a tag, not a digest', `${HOSTD_RELEASE}:v0.2.0\n`],
     ['a short digest', `${HOSTD_RELEASE}@sha256:${'a'.repeat(63)}\n`],
     ['a digest in capitals', `${HOSTD_RELEASE}@sha256:${'A'.repeat(64)}\n`],
-    ['the console’s image', `${MIRROR}/620legal/openadlc/console@${digest('a')}\n`],
-    ['the image on ghcr.io itself, not through the mirror', `ghcr.io/620legal/openadlc/service@${digest('a')}\n`],
+    ['the console’s image', `${MIRROR}/orzelig/openadlc/console@${digest('a')}\n`],
+    ['the image on ghcr.io itself, not through the mirror', `ghcr.io/orzelig/openadlc/service@${digest('a')}\n`],
     ['another package on ghcr.io, which the mirror would pull as readily', `${MIRROR}/someone/else/service@${digest('a')}\n`],
     ['two lines', `${named}\n${HOSTD_RELEASE}@${digest('c')}\n`],
     ['words for a shell', `${named}; reboot\n`],

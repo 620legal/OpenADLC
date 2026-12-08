@@ -20,7 +20,7 @@ const { CloudUpdate, cloudInstallFrom, cloudStopReason } = await import('./cloud
  * what is checked before anything rolls, the order, and what each stop says.
  */
 
-const REPO = '620legal/OpenADLC';
+const REPO = 'orzelig/OpenADLC';
 const PROJECT = 'acme-openadlc';
 const REGION = 'europe-west1';
 const MIRROR = `${REGION}-docker.pkg.dev/${PROJECT}/openadlc-ghcr`;
@@ -31,7 +31,7 @@ const GITHUB_TOKEN = ['gho', 'automation-account'].join('_');
 const GOOGLE_TOKEN = ['ya29', 'metadata-server'].join('.');
 /** A token in the bridge's own environment, which no check may carry. */
 const STARTED_WITH = ['ghs', 'bridge-environment'].join('_');
-const COMMITS: Record<string, string> = { 'v0.1.0': '1'.repeat(40), 'v0.2.0': '2'.repeat(40), 'v0.3.0': '3'.repeat(40) };
+const COMMITS: Record<string, string> = { 'v1.1.0': '1'.repeat(40), 'v1.2.0': '2'.repeat(40), 'v1.3.0': '3'.repeat(40) };
 
 function manifest(image: string, tag: string): Buffer {
   return Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: 'application/vnd.oci.image.manifest.v1+json', config: { digest: `${image}-${tag}` } }));
@@ -42,8 +42,8 @@ const digest = (image: string, tag: string) => `sha256:${hashOf(manifest(image, 
 const again = (image: string, tag: string) => digest(image, `${tag}+again`);
 /** A release's images.json, as publish writes it: the digests its tags named when it was made. */
 const recordOf = (tag: string) => `${JSON.stringify({ format: 1, tag, commit: COMMITS[tag], images: { service: digest('service', tag), console: digest('console', tag) } })}\n`;
-const mirrorRef = (image: string, tag: string) => `${MIRROR}/620legal/openadlc/${image}@${digest(image, tag)}`;
-const TARGET = { service: mirrorRef('service', 'v0.2.0'), console: mirrorRef('console', 'v0.2.0') };
+const mirrorRef = (image: string, tag: string) => `${MIRROR}/orzelig/openadlc/${image}@${digest(image, tag)}`;
+const TARGET = { service: mirrorRef('service', 'v1.2.0'), console: mirrorRef('console', 'v1.2.0') };
 
 interface Service {
   id: string;
@@ -144,11 +144,11 @@ class World {
   downloads: string[] = [];
   denyCloudRun = false;
   services: Record<string, Service> = {
-    'openadlc-console': service('openadlc-console', mirrorRef('console', 'v0.1.0')),
-    'openadlc-bridge': service('openadlc-bridge', mirrorRef('service', 'v0.1.0')),
+    'openadlc-console': service('openadlc-console', mirrorRef('console', 'v1.1.0')),
+    'openadlc-bridge': service('openadlc-bridge', mirrorRef('service', 'v1.1.0')),
   };
   hostd = {
-    service: mirrorRef('service', 'v0.1.0') as string | null,
+    service: mirrorRef('service', 'v1.1.0') as string | null,
     startedAt: '2026-10-21T09:00:00.000Z',
     missing: false,
     postStatus: 0,
@@ -266,7 +266,7 @@ class World {
       this.registry.anonymous.push(!headers.has('authorization'));
       return Response.json({ token: 'anonymous-pull' });
     }
-    const pulled = /^https:\/\/ghcr\.io\/v2\/620legal\/openadlc\/(service|console)\/manifests\/(v[0-9.]+|sha256:[0-9a-f]{64})$/.exec(url);
+    const pulled = /^https:\/\/ghcr\.io\/v2\/orzelig\/openadlc\/(service|console)\/manifests\/(v[0-9.]+|sha256:[0-9a-f]{64})$/.exec(url);
     if (pulled) {
       if (headers.get('authorization') !== 'Bearer anonymous-pull') return new Response('', { status: 401 });
       const [, image, reference] = pulled as unknown as [string, string, string];
@@ -363,7 +363,7 @@ class World {
     const tag = (args[args.indexOf('--source-ref') + 1] ?? '').replace('refs/tags/', '');
     if (image === this.gh.failImage || tag === this.gh.failTag) throw new Error('gh attestation verify exited 1: no attestations matched the policy');
     // The trigger is the next release's: the one in use checks out.
-    const trigger = tag === 'v0.2.0' ? (this.gh.trigger ?? 'push') : 'push';
+    const trigger = tag === 'v1.2.0' ? (this.gh.trigger ?? 'push') : 'push';
     const certificate = { buildTrigger: trigger, buildConfigURI: `https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/${tag}`, sourceRepositoryIdentifier: this.gh.repoId?.tag === tag ? this.gh.repoId.id : PROJECT_REPOSITORY_ID };
     return JSON.stringify([{ verificationResult: { signature: { certificate } } }]);
   };
@@ -462,7 +462,7 @@ describe('which way an install updates', () => {
     expect(view.repository).toBe(REPO);
     expect(view.applicable).toBe(true);
     expect(view.reason).toBe('');
-    expect(view.inUse).toEqual({ sha: COMMITS['v0.1.0'], date: '2026-10-17T08:00:00Z', tag: 'v0.1.0' });
+    expect(view.inUse).toEqual({ sha: COMMITS['v1.1.0'], date: '2026-10-17T08:00:00Z', tag: 'v1.1.0' });
     expect(world.calls.filter((call) => call.command === 'git')).toEqual([]);
 
     // The same bridge without the module's word is a checkout install, and
@@ -483,11 +483,11 @@ describe('which way an install updates', () => {
   });
 
   it('finds the release in use a page or more down the list, and reads no further', async () => {
-    // v0.3.0 and v0.2.0, then 28 drafts: v0.1.0 is the first of page 2.
+    // v1.3.0 and v1.2.0, then 28 drafts: v1.1.0 is the first of page 2.
     world.drafts = 28;
     const update = world.updater();
-    expect((await update.view()).inUse).toMatchObject({ tag: 'v0.1.0' });
-    expect(await update.refreshCandidate(true)).toMatchObject({ tag: 'v0.2.0' });
+    expect((await update.view()).inUse).toMatchObject({ tag: 'v1.1.0' });
+    expect(await update.refreshCandidate(true)).toMatchObject({ tag: 'v1.2.0' });
     expect([...new Set(world.pages)]).toEqual(['1', '2']);
   });
 
@@ -505,92 +505,92 @@ describe('the release a cloud install takes', () => {
   const release = (tag: string) => ({ tag, draft: false, prerelease: false, publishedAt: null, assets: [], immutable: true });
 
   it('is the next after the one in use, never a later one', () => {
-    const takeable = [release('v0.3.0'), release('v0.2.0'), release('v0.1.0')];
-    expect(nextRelease(takeable, 'v0.1.0')).toEqual({ next: release('v0.2.0'), newest: release('v0.3.0') });
-    expect(nextRelease(takeable, 'v0.2.0')).toEqual({ next: release('v0.3.0'), newest: release('v0.3.0') });
-    expect(nextRelease(takeable, 'v0.3.0')).toEqual({ next: null, newest: null });
+    const takeable = [release('v1.3.0'), release('v1.2.0'), release('v1.1.0')];
+    expect(nextRelease(takeable, 'v1.1.0')).toEqual({ next: release('v1.2.0'), newest: release('v1.3.0') });
+    expect(nextRelease(takeable, 'v1.2.0')).toEqual({ next: release('v1.3.0'), newest: release('v1.3.0') });
+    expect(nextRelease(takeable, 'v1.3.0')).toEqual({ next: null, newest: null });
     // By version, not by the order GitHub lists them in.
-    expect(nextRelease([release('v0.10.0'), release('v0.9.1'), release('v0.9.0')], 'v0.9.0').next?.tag).toBe('v0.9.1');
+    expect(nextRelease([release('v0.10.0'), release('v1.9.1'), release('v1.9.0')], 'v1.9.0').next?.tag).toBe('v1.9.1');
   });
 
   it('says so on the row when the newest is further ahead, and takes the next', async () => {
     const update = world.updater();
     const candidate = await update.refreshCandidate(true);
-    expect(candidate).toMatchObject({ tag: 'v0.2.0', sha: COMMITS['v0.2.0'], newest: 'v0.3.0' });
-    expect(candidate?.reason).toBe('takes the next release, v0.2.0, not v0.3.0: a cloud install takes one release at a time, since its bridge and its host each migrate the database as they start');
-    expect((await update.view()).candidate).toMatchObject({ tag: 'v0.2.0', newest: 'v0.3.0' });
+    expect(candidate).toMatchObject({ tag: 'v1.2.0', sha: COMMITS['v1.2.0'], newest: 'v1.3.0' });
+    expect(candidate?.reason).toBe('takes the next release, v1.2.0, not v1.3.0: a cloud install takes one release at a time, since its bridge and its host each migrate the database as they start');
+    expect((await update.view()).candidate).toMatchObject({ tag: 'v1.2.0', newest: 'v1.3.0' });
 
     world.live = [{ id: 't1', bot: 'builder', subjectRef: 'openadlc#12', kind: 'build' }];
     await update.start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.run()?.phase === 'waiting');
-    expect(world.run()).toMatchObject({ tag: 'v0.2.0', from: COMMITS['v0.1.0'], to: COMMITS['v0.2.0'] });
-    expect(world.calls.filter((call) => call.args.includes('refs/tags/v0.2.0'))).toHaveLength(2);
-    expect(world.calls.filter((call) => call.args.includes('refs/tags/v0.3.0'))).toEqual([]);
+    expect(world.run()).toMatchObject({ tag: 'v1.2.0', from: COMMITS['v1.1.0'], to: COMMITS['v1.2.0'] });
+    expect(world.calls.filter((call) => call.args.includes('refs/tags/v1.2.0'))).toHaveLength(2);
+    expect(world.calls.filter((call) => call.args.includes('refs/tags/v1.3.0'))).toEqual([]);
   });
 
   it('keeps the release a run takes as the candidate, with the newest it passed', async () => {
-    // Asked five minutes ago, before v0.2.0 and v0.3.0 were out.
-    world.settings.selfUpdateCandidate = JSON.stringify({ tag: null, sha: null, publishedAt: null, reason: 'on v0.1.0, the newest release', checkedAt: new Date(world.now.getTime() - 5 * 60_000).toISOString(), forHead: COMMITS['v0.1.0'] });
+    // Asked five minutes ago, before v1.2.0 and v1.3.0 were out.
+    world.settings.selfUpdateCandidate = JSON.stringify({ tag: null, sha: null, publishedAt: null, reason: 'on v1.1.0, the newest release', checkedAt: new Date(world.now.getTime() - 5 * 60_000).toISOString(), forHead: COMMITS['v1.1.0'] });
     world.live = [{ id: 't1', bot: 'builder', subjectRef: 'openadlc#12', kind: 'build' }];
     const update = world.updater();
     await update.start({ trigger: 'console', actor: 'jane@example.com' });
     const stored = JSON.parse(world.settings.selfUpdateCandidate ?? '{}') as Record<string, unknown>;
-    expect(stored).toMatchObject({ tag: 'v0.2.0', sha: COMMITS['v0.2.0'], newest: 'v0.3.0', forHead: COMMITS['v0.1.0'], checkedAt: world.now.toISOString() });
-    expect(stored.reason).toBe('takes the next release, v0.2.0, not v0.3.0: a cloud install takes one release at a time, since its bridge and its host each migrate the database as they start');
+    expect(stored).toMatchObject({ tag: 'v1.2.0', sha: COMMITS['v1.2.0'], newest: 'v1.3.0', forHead: COMMITS['v1.1.0'], checkedAt: world.now.toISOString() });
+    expect(stored.reason).toBe('takes the next release, v1.2.0, not v1.3.0: a cloud install takes one release at a time, since its bridge and its host each migrate the database as they start');
     await until(() => world.run()?.phase === 'waiting');
-    expect((await update.view()).running).toMatchObject({ tag: 'v0.2.0' });
+    expect((await update.view()).running).toMatchObject({ tag: 'v1.2.0' });
   });
 
   it('stops at a next release it cannot take, and takes no later one', async () => {
-    world.mutable.add('v0.2.0');
+    world.mutable.add('v1.2.0');
     const update = world.updater();
     const candidate = await update.refreshCandidate(true);
     expect(candidate).toMatchObject({ tag: null });
-    expect(candidate?.reason).toMatch(/^the next release, v0\.2\.0, is not an immutable release.*so it stays on v0\.1\.0 and takes no later one: roll it past v0\.2\.0 by hand/);
+    expect(candidate?.reason).toMatch(/^the next release, v1\.2\.0, is not an immutable release.*so it stays on v1\.1\.0 and takes no later one: roll it past v1\.2\.0 by hand/);
     const kept = world.settings.selfUpdateCandidate;
     await update.start({ trigger: 'schedule', actor: 'schedule' });
-    expect(world.last()).toMatchObject({ state: 'failed', step: 'releases', tag: 'v0.2.0' });
+    expect(world.last()).toMatchObject({ state: 'failed', step: 'releases', tag: 'v1.2.0' });
     // A run that took nothing it could not take leaves what the last look said.
     expect(world.settings.selfUpdateCandidate).toBe(kept);
-    expect(world.calls.filter((call) => call.args.includes('refs/tags/v0.3.0'))).toEqual([]);
+    expect(world.calls.filter((call) => call.args.includes('refs/tags/v1.3.0'))).toEqual([]);
     expect(world.events).toEqual([]);
   });
 
   it('knows the release in use only once the image the bridge runs checks out as that release’s', async () => {
-    world.gh.failTag = 'v0.1.0';
+    world.gh.failTag = 'v1.1.0';
     const view = await world.updater().view();
     expect(view.inUse).toBeNull();
     expect(view.applicable).toBe(false);
-    expect(view.reason).toMatch(/^the registry names the bridge's image v0\.1\.0's, but gh attestation verify refused .*service@sha256:.*so which release it runs is not known/);
+    expect(view.reason).toMatch(/^the registry names the bridge's image v1\.1\.0's, but gh attestation verify refused .*service@sha256:.*so which release it runs is not known/);
   });
 
   it('names the release after the one in use once the bridge has moved onto the one it named, within the quarter hour', async () => {
-    // Asked on v0.1.0 a minute ago, naming v0.2.0; the bridge has since rolled onto v0.2.0.
-    const before = { tag: 'v0.2.0', sha: COMMITS['v0.2.0'], publishedAt: null, reason: 'v0.2.0 is the next release', checkedAt: new Date(world.now.getTime() - 60_000).toISOString() };
-    world.settings.selfUpdateCandidate = JSON.stringify({ ...before, forHead: COMMITS['v0.1.0'] });
-    world.services['openadlc-bridge']!.image = mirrorRef('service', 'v0.2.0');
-    world.services['openadlc-bridge']!.revisions.set('openadlc-bridge-00001', mirrorRef('service', 'v0.2.0'));
+    // Asked on v1.1.0 a minute ago, naming v1.2.0; the bridge has since rolled onto v1.2.0.
+    const before = { tag: 'v1.2.0', sha: COMMITS['v1.2.0'], publishedAt: null, reason: 'v1.2.0 is the next release', checkedAt: new Date(world.now.getTime() - 60_000).toISOString() };
+    world.settings.selfUpdateCandidate = JSON.stringify({ ...before, forHead: COMMITS['v1.1.0'] });
+    world.services['openadlc-bridge']!.image = mirrorRef('service', 'v1.2.0');
+    world.services['openadlc-bridge']!.revisions.set('openadlc-bridge-00001', mirrorRef('service', 'v1.2.0'));
     const update = world.updater();
-    expect((await update.view()).candidateReason).toBe('not asked yet on v0.2.0');
-    expect(await update.refreshCandidate()).toMatchObject({ tag: 'v0.3.0', forHead: COMMITS['v0.2.0'] });
-    expect((await update.view()).candidate).toMatchObject({ tag: 'v0.3.0' });
+    expect((await update.view()).candidateReason).toBe('not asked yet on v1.2.0');
+    expect(await update.refreshCandidate()).toMatchObject({ tag: 'v1.3.0', forHead: COMMITS['v1.2.0'] });
+    expect((await update.view()).candidate).toMatchObject({ tag: 'v1.3.0' });
 
     // One kept before candidates named their commit is asked again too.
     world.settings.selfUpdateCandidate = JSON.stringify(before);
-    expect(await world.updater().refreshCandidate()).toMatchObject({ tag: 'v0.3.0', forHead: COMMITS['v0.2.0'] });
+    expect(await world.updater().refreshCandidate()).toMatchObject({ tag: 'v1.3.0', forHead: COMMITS['v1.2.0'] });
   });
 
   it('is nothing once on the newest', async () => {
-    world.services['openadlc-bridge']!.image = mirrorRef('service', 'v0.3.0');
-    world.services['openadlc-bridge']!.revisions.set('openadlc-bridge-00001', mirrorRef('service', 'v0.3.0'));
+    world.services['openadlc-bridge']!.image = mirrorRef('service', 'v1.3.0');
+    world.services['openadlc-bridge']!.revisions.set('openadlc-bridge-00001', mirrorRef('service', 'v1.3.0'));
     const update = world.updater();
-    expect(await update.refreshCandidate(true)).toMatchObject({ tag: null, reason: 'on v0.3.0, the newest release' });
-    world.settings.selfUpdateCandidate = JSON.stringify({ tag: 'v0.3.0', sha: COMMITS['v0.3.0'], publishedAt: null, reason: 'v0.3.0 is the next release', checkedAt: new Date(world.now.getTime() - 5 * 60_000).toISOString(), forHead: COMMITS['v0.3.0'] });
+    expect(await update.refreshCandidate(true)).toMatchObject({ tag: null, reason: 'on v1.3.0, the newest release' });
+    world.settings.selfUpdateCandidate = JSON.stringify({ tag: 'v1.3.0', sha: COMMITS['v1.3.0'], publishedAt: null, reason: 'v1.3.0 is the next release', checkedAt: new Date(world.now.getTime() - 5 * 60_000).toISOString(), forHead: COMMITS['v1.3.0'] });
     await update.start({ trigger: 'console', actor: 'jane@example.com' });
-    expect(world.last()).toMatchObject({ state: 'current', reason: 'on v0.3.0, the newest release' });
+    expect(world.last()).toMatchObject({ state: 'current', reason: 'on v1.3.0, the newest release' });
     expect(world.events).toEqual([]);
     // What the run found is the candidate now, in place of the one before.
-    expect(JSON.parse(world.settings.selfUpdateCandidate ?? '{}')).toEqual({ tag: null, sha: null, publishedAt: null, reason: 'on v0.3.0, the newest release', checkedAt: world.now.toISOString(), forHead: COMMITS['v0.3.0'] });
+    expect(JSON.parse(world.settings.selfUpdateCandidate ?? '{}')).toEqual({ tag: null, sha: null, publishedAt: null, reason: 'on v1.3.0, the newest release', checkedAt: world.now.toISOString(), forHead: COMMITS['v1.3.0'] });
   });
 });
 
@@ -600,10 +600,10 @@ describe('checking the images', () => {
     await world.updater().start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.run()?.phase === 'waiting');
 
-    const checks = world.calls.filter((call) => call.command === 'gh' && call.args.includes('refs/tags/v0.2.0'));
+    const checks = world.calls.filter((call) => call.command === 'gh' && call.args.includes('refs/tags/v1.2.0'));
     expect(checks.map((call) => call.args)).toEqual(
       (['service', 'console'] as const).map((image, index) => [
-        ...imageAttestationCheckArgs({ repo: REPO, image, digest: digest(image, 'v0.2.0'), tag: 'v0.2.0', commit: COMMITS['v0.2.0']!, bundle: checks[index]!.args[checks[index]!.args.indexOf('--bundle') + 1]! }),
+        ...imageAttestationCheckArgs({ repo: REPO, image, digest: digest(image, 'v1.2.0'), tag: 'v1.2.0', commit: COMMITS['v1.2.0']!, bundle: checks[index]!.args[checks[index]!.args.indexOf('--bundle') + 1]! }),
         '--format',
         'json',
       ]),
@@ -613,10 +613,10 @@ describe('checking the images', () => {
       // The bundles GitHub's attestations API gave, read with no credential,
       // one per line, in a file of the run's own that is gone after.
       const bundle = call.args[call.args.indexOf('--bundle') + 1]!;
-      expect(bundle.startsWith(join(world.home, 'self-update', 'v0.2.0', 'attestations-'))).toBe(true);
+      expect(bundle.startsWith(join(world.home, 'self-update', 'v1.2.0', 'attestations-'))).toBe(true);
       expect(call.cwd).toBe(join(bundle, '..'));
       expect(call.bundles?.trimEnd().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)).toEqual([
-        { mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json', subject: digest(image, 'v0.2.0') },
+        { mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json', subject: digest(image, 'v1.2.0') },
         { mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json', other: true },
       ]);
       expect(existsSync(bundle)).toBe(false);
@@ -628,7 +628,7 @@ describe('checking the images', () => {
       expect(Object.values(call.env ?? {})).not.toContain(STARTED_WITH);
       expect(call.configEmpty).toBe(true);
     }
-    expect(world.attestationReads.filter((read) => read.digest.endsWith(digest('service', 'v0.2.0').slice(7)) || read.digest === digest('console', 'v0.2.0'))).toHaveLength(2);
+    expect(world.attestationReads.filter((read) => read.digest.endsWith(digest('service', 'v1.2.0').slice(7)) || read.digest === digest('console', 'v1.2.0'))).toHaveLength(2);
     // The bridge's own GitHub token on the attestations request, which Cloud
     // Run's shared addresses would otherwise make share a limit of 60 an hour;
     // on no other request, and never to gh.
@@ -636,7 +636,7 @@ describe('checking the images', () => {
     // GitHub's API is where the bridge already reads releases with it; the registry, Cloud Run and hostd never see it.
     expect(world.otherAuthorizations.filter((one) => one.authorization?.includes(GITHUB_TOKEN) && !one.url.startsWith('https://api.github.com/'))).toEqual([]);
     expect(world.otherAuthorizations.filter((one) => one.url.startsWith('https://ghcr.io/')).every((one) => one.authorization === null || one.authorization === 'Bearer anonymous-pull')).toBe(true);
-    expect(existsSync(join(world.home, 'self-update', 'v0.2.0'))).toBe(false);
+    expect(existsSync(join(world.home, 'self-update', 'v1.2.0'))).toBe(false);
     expect(world.registry.anonymous.length).toBeGreaterThan(0);
     expect(world.registry.anonymous.every(Boolean)).toBe(true);
     // The digests, in the install's mirror, are what will roll; while tasks run nothing has.
@@ -648,9 +648,9 @@ describe('checking the images', () => {
     world.gh.failImage = 'console';
     await world.updater().start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.last() !== null);
-    expect(world.last()).toMatchObject({ state: 'failed', step: 'images', from: COMMITS['v0.1.0'], to: COMMITS['v0.1.0'], tag: 'v0.2.0' });
-    expect(world.last()?.reason).toMatch(/^gh attestation verify refused ghcr\.io\/620legal\/openadlc\/console@sha256:/);
-    expect(world.last()?.reason).toMatch(/stays on v0\.1\.0 until v0\.2\.0 checks out.*The install is as it was$/);
+    expect(world.last()).toMatchObject({ state: 'failed', step: 'images', from: COMMITS['v1.1.0'], to: COMMITS['v1.1.0'], tag: 'v1.2.0' });
+    expect(world.last()?.reason).toMatch(/^gh attestation verify refused ghcr\.io\/orzelig\/openadlc\/console@sha256:/);
+    expect(world.last()?.reason).toMatch(/stays on v1\.1\.0 until v1\.2\.0 checks out.*The install is as it was$/);
     expect(world.events).toEqual([]);
     expect(world.holds).toEqual([]);
   });
@@ -665,11 +665,11 @@ describe('checking the images', () => {
   });
 
   it('refuses an image GitHub keeps no attestation of, without running gh on it', async () => {
-    world.unattested.add(digest('console', 'v0.2.0'));
+    world.unattested.add(digest('console', 'v1.2.0'));
     await world.updater().start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.last() !== null);
     expect(world.last()).toMatchObject({ state: 'failed', step: 'images' });
-    expect(world.last()?.reason).toMatch(/^GitHub has no attestation of ghcr\.io\/620legal\/openadlc\/console@sha256:/);
+    expect(world.last()?.reason).toMatch(/^GitHub has no attestation of ghcr\.io\/orzelig\/openadlc\/console@sha256:/);
     expect(world.calls.filter((call) => call.args[2]?.includes('/console@'))).toEqual([]);
     expect(world.events).toEqual([]);
   });
@@ -679,37 +679,37 @@ describe('checking the images', () => {
     await world.updater().start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.last() !== null);
     expect(world.last()).toMatchObject({ state: 'failed', step: 'images' });
-    expect(world.last()?.reason).toMatch(/started by workflow_dispatch, not by the push of v0\.2\.0/);
+    expect(world.last()?.reason).toMatch(/started by workflow_dispatch, not by the push of v1\.2\.0/);
     expect(world.events).toEqual([]);
   });
 
   it('takes a digest from the manifest’s own bytes, and refuses a registry that says otherwise', async () => {
     const update = world.updater();
-    expect((await update.view()).inUse?.tag).toBe('v0.1.0');
+    expect((await update.view()).inUse?.tag).toBe('v1.1.0');
     world.registry.wrongDigest = `sha256:${'e'.repeat(64)}`;
     await update.start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.last() !== null);
     expect(world.last()).toMatchObject({ state: 'failed', step: 'images' });
-    expect(world.last()?.reason).toMatch(/the registry says ghcr\.io\/620legal\/openadlc\/console:v0\.2\.0 is sha256:e{64}, and its manifest is sha256:/);
+    expect(world.last()?.reason).toMatch(/the registry says ghcr\.io\/orzelig\/openadlc\/console:v1\.2\.0 is sha256:e{64}, and its manifest is sha256:/);
     expect(world.events).toEqual([]);
   });
 });
 
 describe('a release that recorded its images’ digests', () => {
-  // v0.1.0, which the install runs, is from before releases recorded them; v0.2.0 is after.
+  // v1.1.0, which the install runs, is from before releases recorded them; v1.2.0 is after.
   beforeEach(() => {
-    world.records.add('v0.2.0');
+    world.records.add('v1.2.0');
   });
   const task = { id: 't1', bot: 'builder', subjectRef: 'openadlc#12', kind: 'build' };
 
   it('is taken by the digests it recorded, whatever its tags name now, and a tag pushed again is said, naming both digests', async () => {
-    world.retagged.add('v0.2.0/console');
+    world.retagged.add('v1.2.0/console');
     // Pushed again by someone who can write the packages, with nothing to attest it: taken by its tag,
     // the release would have been refused on every install.
-    world.unattested.add(again('console', 'v0.2.0'));
+    world.unattested.add(again('console', 'v1.2.0'));
     world.live = [task];
     const update = world.updater();
-    const words = `ghcr.io/620legal/openadlc/console:v0.2.0 names ${again('console', 'v0.2.0')} now, not ${digest('console', 'v0.2.0')}, the digest v0.2.0 recorded`;
+    const words = `ghcr.io/orzelig/openadlc/console:v1.2.0 names ${again('console', 'v1.2.0')} now, not ${digest('console', 'v1.2.0')}, the digest v1.2.0 recorded`;
     // The row says so before any run: it is the release a run would take.
     await update.refreshCandidate(true);
     expect((await update.view()).movedTags).toEqual([expect.stringContaining(words)]);
@@ -717,29 +717,29 @@ describe('a release that recorded its images’ digests', () => {
     await update.start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.run()?.phase === 'waiting');
     expect(world.run()?.cloud?.target).toEqual(TARGET);
-    expect(world.run()?.cloud?.moved).toEqual([{ tag: 'v0.2.0', image: 'console', recorded: digest('console', 'v0.2.0'), now: again('console', 'v0.2.0') }]);
+    expect(world.run()?.cloud?.moved).toEqual([{ tag: 'v1.2.0', image: 'console', recorded: digest('console', 'v1.2.0'), now: again('console', 'v1.2.0') }]);
     // Each checked by its recorded digest, which the registry still serves; the image the tag names now is never checked.
-    const checked = world.calls.filter((call) => call.command === 'gh' && call.args.includes('refs/tags/v0.2.0')).map((call) => call.args[2]);
-    expect(checked).toEqual([`oci://ghcr.io/620legal/openadlc/service@${digest('service', 'v0.2.0')}`, `oci://ghcr.io/620legal/openadlc/console@${digest('console', 'v0.2.0')}`]);
-    expect(world.byDigest).toEqual(expect.arrayContaining([digest('service', 'v0.2.0'), digest('console', 'v0.2.0')]));
-    expect(world.attestationReads.map((read) => read.digest)).not.toContain(again('console', 'v0.2.0'));
+    const checked = world.calls.filter((call) => call.command === 'gh' && call.args.includes('refs/tags/v1.2.0')).map((call) => call.args[2]);
+    expect(checked).toEqual([`oci://ghcr.io/orzelig/openadlc/service@${digest('service', 'v1.2.0')}`, `oci://ghcr.io/orzelig/openadlc/console@${digest('console', 'v1.2.0')}`]);
+    expect(world.byDigest).toEqual(expect.arrayContaining([digest('service', 'v1.2.0'), digest('console', 'v1.2.0')]));
+    expect(world.attestationReads.map((read) => read.digest)).not.toContain(again('console', 'v1.2.0'));
     // The record is the release's own files, read once and with no credential.
-    expect(world.downloads).toEqual(['v0.2.0/SHA256SUMS', 'v0.2.0/images.json']);
+    expect(world.downloads).toEqual(['v1.2.0/SHA256SUMS', 'v1.2.0/images.json']);
     expect(world.otherAuthorizations.filter((one) => one.url.startsWith('https://github.com/')).map((one) => one.authorization)).toEqual([null, null]);
     // In the audit log, and still on the row, once, while the run waits.
     expect(world.audits.filter((entry) => entry.action === 'openadlc.release_tag_moved')).toEqual([
-      expect.objectContaining({ actor: 'openadlc', payload: { tag: 'v0.2.0', image: 'console', recorded: digest('console', 'v0.2.0'), now: again('console', 'v0.2.0') } }),
+      expect.objectContaining({ actor: 'openadlc', payload: { tag: 'v1.2.0', image: 'console', recorded: digest('console', 'v1.2.0'), now: again('console', 'v1.2.0') } }),
     ]);
     expect((await update.view()).movedTags).toEqual([expect.stringContaining(words)]);
   });
 
   it('is found as the release in use by the digest it recorded, with its tag pushed again since', async () => {
-    world.records.add('v0.1.0');
-    world.retagged.add('v0.1.0/service');
+    world.records.add('v1.1.0');
+    world.retagged.add('v1.1.0/service');
     const update = world.updater();
-    expect((await update.view()).inUse).toMatchObject({ tag: 'v0.1.0', sha: COMMITS['v0.1.0'] });
-    expect(await update.refreshCandidate(true)).toMatchObject({ tag: 'v0.2.0' });
-    expect((await update.view()).movedTags).toEqual([expect.stringContaining(`ghcr.io/620legal/openadlc/service:v0.1.0 names ${again('service', 'v0.1.0')} now, not ${digest('service', 'v0.1.0')}`)]);
+    expect((await update.view()).inUse).toMatchObject({ tag: 'v1.1.0', sha: COMMITS['v1.1.0'] });
+    expect(await update.refreshCandidate(true)).toMatchObject({ tag: 'v1.2.0' });
+    expect((await update.view()).movedTags).toEqual([expect.stringContaining(`ghcr.io/orzelig/openadlc/service:v1.1.0 names ${again('service', 'v1.1.0')} now, not ${digest('service', 'v1.1.0')}`)]);
   });
 
   it('says nothing of tags that still name what it recorded', async () => {
@@ -755,25 +755,25 @@ describe('a release that recorded its images’ digests', () => {
   });
 
   it('rolls nothing when a digest it recorded is no longer served, rather than take what the tag names', async () => {
-    world.retagged.add('v0.2.0/console');
-    world.deleted.add(digest('console', 'v0.2.0'));
+    world.retagged.add('v1.2.0/console');
+    world.deleted.add(digest('console', 'v1.2.0'));
     await world.updater().start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.last() !== null);
-    expect(world.last()).toMatchObject({ state: 'failed', step: 'images', tag: 'v0.2.0', to: COMMITS['v0.1.0'] });
+    expect(world.last()).toMatchObject({ state: 'failed', step: 'images', tag: 'v1.2.0', to: COMMITS['v1.1.0'] });
     expect(world.last()?.reason).toMatch(
-      /^ghcr\.io\/620legal\/openadlc\/console@sha256:[0-9a-f]{64}, the console image v0\.2\.0 recorded, cannot be pulled: .*is not at the registry \(404\), so nothing is rolled; .*The install is as it was$/,
+      /^ghcr\.io\/orzelig\/openadlc\/console@sha256:[0-9a-f]{64}, the console image v1\.2\.0 recorded, cannot be pulled: .*is not at the registry \(404\), so nothing is rolled; .*The install is as it was$/,
     );
-    expect(world.calls.filter((call) => call.args[2]?.includes(again('console', 'v0.2.0')))).toEqual([]);
+    expect(world.calls.filter((call) => call.args[2]?.includes(again('console', 'v1.2.0')))).toEqual([]);
     expect(world.events).toEqual([]);
   });
 
   it('rolls nothing when its images.json is not the one its SHA256SUMS gives', async () => {
-    world.servedRecord['v0.2.0'] = recordOf('v0.2.0').replace(digest('console', 'v0.2.0'), again('console', 'v0.2.0'));
+    world.servedRecord['v1.2.0'] = recordOf('v1.2.0').replace(digest('console', 'v1.2.0'), again('console', 'v1.2.0'));
     await world.updater().start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.last() !== null);
-    expect(world.last()).toMatchObject({ state: 'failed', step: 'images', tag: 'v0.2.0' });
-    expect(world.last()?.reason).toMatch(/^could not read the digests v0\.2\.0 recorded of its images: v0\.2\.0's images\.json has SHA-256 [0-9a-f]{64}, and SHA256SUMS says/);
-    expect(world.calls.filter((call) => call.args.includes('refs/tags/v0.2.0'))).toEqual([]);
+    expect(world.last()).toMatchObject({ state: 'failed', step: 'images', tag: 'v1.2.0' });
+    expect(world.last()?.reason).toMatch(/^could not read the digests v1\.2\.0 recorded of its images: v1\.2\.0's images\.json has SHA-256 [0-9a-f]{64}, and SHA256SUMS says/);
+    expect(world.calls.filter((call) => call.args.includes('refs/tags/v1.2.0'))).toEqual([]);
     expect(world.events).toEqual([]);
   });
 });
@@ -788,9 +788,9 @@ describe('the roll', () => {
     // The record is written before the bridge's own update, which replaces this instance.
     expect(world.seen['PATCH openadlc-bridge']?.run).toMatchObject({ phase: 'restarting', cloud: { step: 'bridge', rolled: ['console', 'host'], target: TARGET } });
     expect(world.seen['PATCH openadlc-bridge']?.run?.cloud?.previous).toEqual({
-      console: mirrorRef('console', 'v0.1.0'),
-      bridge: mirrorRef('service', 'v0.1.0'),
-      service: mirrorRef('service', 'v0.1.0'),
+      console: mirrorRef('console', 'v1.1.0'),
+      bridge: mirrorRef('service', 'v1.1.0'),
+      service: mirrorRef('service', 'v1.1.0'),
     });
     // hostd is asked for its own image only: the bots' is the host's, which the engine update keeps.
     expect(world.hostd.posted).toEqual([{ service: TARGET.service }]);
@@ -819,17 +819,17 @@ describe('the roll', () => {
     world.hostd.busy = ['task-7'];
     await world.updater().start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.last() !== null);
-    expect(world.last()).toMatchObject({ state: 'failed', step: 'console', to: COMMITS['v0.1.0'] });
+    expect(world.last()).toMatchObject({ state: 'failed', step: 'console', to: COMMITS['v1.1.0'] });
     expect(world.last()?.reason).toMatch(/^before anything was rolled, hostd says a task runs on the host \(task-7\).*The install is as it was$/);
     expect(world.events).toEqual([]);
   });
 
   it('rolls a fresh install, whose host runs the module’s hostd_image by tag', async () => {
-    world.hostd.service = `${REGION}-docker.pkg.dev/${PROJECT}/openadlc/service:v0.1.0`;
+    world.hostd.service = `${REGION}-docker.pkg.dev/${PROJECT}/openadlc/service:v1.1.0`;
     await world.updater().start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.events.length === 3);
     expect(world.events).toEqual(['PATCH openadlc-console', 'POST hostd', 'PATCH openadlc-bridge']);
-    expect(world.run()?.cloud?.previous?.service).toBe(`${REGION}-docker.pkg.dev/${PROJECT}/openadlc/service:v0.1.0`);
+    expect(world.run()?.cloud?.previous?.service).toBe(`${REGION}-docker.pkg.dev/${PROJECT}/openadlc/service:v1.1.0`);
   });
 
   it('takes a release after a roll of it failed once: the failed service was put back, so the retry is a real update', async () => {
@@ -858,7 +858,7 @@ describe('the roll', () => {
     world.hostd.missing = true;
     await world.updater().start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.last() !== null);
-    expect(world.last()).toMatchObject({ state: 'failed', step: 'console', to: COMMITS['v0.1.0'] });
+    expect(world.last()).toMatchObject({ state: 'failed', step: 'console', to: COMMITS['v1.1.0'] });
     expect(world.last()?.reason).toMatch(/hostd here has no restart-onto-image.*openadlc cloud update --release/);
     expect(world.events).toEqual([]);
     expect(world.released).toBe(1);
@@ -874,14 +874,14 @@ describe('the roll', () => {
     expect(world.events).toEqual(['PATCH openadlc-console', 'PATCH openadlc-console']);
     expect(world.services['openadlc-console']!.patched.map((body) => (body.template as { containers: { image: string }[] }).containers[0]!.image)).toEqual([
       TARGET.console,
-      mirrorRef('console', 'v0.1.0'),
+      mirrorRef('console', 'v1.1.0'),
     ]);
-    expect(world.services['openadlc-console']!.image).toBe(mirrorRef('console', 'v0.1.0'));
-    expect(world.last()).toMatchObject({ state: 'failed', step: 'console', from: COMMITS['v0.1.0'], to: COMMITS['v0.1.0'] });
+    expect(world.services['openadlc-console']!.image).toBe(mirrorRef('console', 'v1.1.0'));
+    expect(world.last()).toMatchObject({ state: 'failed', step: 'console', from: COMMITS['v1.1.0'], to: COMMITS['v1.1.0'] });
     expect(world.last()?.reason).toMatch(
-      /failed to start and listen on the port.*; the console's service is back on .*console@sha256:.*\. Nothing was rolled: the console, the host and the bridge are still on v0\.1\.0\. The install is as it was$/,
+      /failed to start and listen on the port.*; the console's service is back on .*console@sha256:.*\. Nothing was rolled: the console, the host and the bridge are still on v1\.1\.0\. The install is as it was$/,
     );
-    expect(selfUpdateAttention(world.last())?.title).toBe('OpenADLC did not update to v0.2.0 — it is still on the version it had');
+    expect(selfUpdateAttention(world.last())?.title).toBe('OpenADLC did not update to v1.2.0 — it is still on the version it had');
     expect(world.released).toBe(1);
     expect(world.run()).toBeNull();
   });
@@ -893,17 +893,17 @@ describe('the roll', () => {
     await until(() => world.last() !== null);
     expect(world.events).toEqual(['PATCH openadlc-console', 'POST hostd']);
     const last = world.last()!;
-    expect(last).toMatchObject({ state: 'failed', step: 'host', from: COMMITS['v0.1.0'], to: COMMITS['v0.2.0'], tag: 'v0.2.0' });
+    expect(last).toMatchObject({ state: 'failed', step: 'host', from: COMMITS['v1.1.0'], to: COMMITS['v1.2.0'], tag: 'v1.2.0' });
     expect(last.reason).toContain('hostd refused to restart onto');
-    expect(last.reason).toContain(`The console runs v0.2.0 (the console on ${TARGET.console}); the host and the bridge are still on v0.1.0.`);
-    expect(last.reason).toContain('To finish: openadlc cloud update --release v0.2.0.');
-    expect(last.reason).toContain(`gcloud run services update openadlc-console --project ${PROJECT} --region ${REGION} --image ${mirrorRef('console', 'v0.1.0')}`);
-    expect(selfUpdateAttention(last)?.title).toBe('The OpenADLC update to v0.2.0 did not finish');
+    expect(last.reason).toContain(`The console runs v1.2.0 (the console on ${TARGET.console}); the host and the bridge are still on v1.1.0.`);
+    expect(last.reason).toContain('To finish: openadlc cloud update --release v1.2.0.');
+    expect(last.reason).toContain(`gcloud run services update openadlc-console --project ${PROJECT} --region ${REGION} --image ${mirrorRef('console', 'v1.1.0')}`);
+    expect(selfUpdateAttention(last)?.title).toBe('The OpenADLC update to v1.2.0 did not finish');
     expect(world.released).toBe(1);
   });
 
   it('stops at the host when hostd comes back on anything but the release', async () => {
-    world.hostd.comesBackOn = mirrorRef('service', 'v0.1.0');
+    world.hostd.comesBackOn = mirrorRef('service', 'v1.1.0');
     await world.updater().start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.last() !== null);
     expect(world.events).toEqual(['PATCH openadlc-console', 'POST hostd']);
@@ -919,12 +919,12 @@ describe('the roll', () => {
     await until(() => world.last() !== null);
     expect(world.events).toEqual(['PATCH openadlc-console', 'POST hostd', 'PATCH openadlc-bridge']);
     const last = world.last()!;
-    expect(last).toMatchObject({ state: 'failed', step: 'bridge', to: COMMITS['v0.2.0'] });
+    expect(last).toMatchObject({ state: 'failed', step: 'bridge', to: COMMITS['v1.2.0'] });
     expect(last.reason).toMatch(/^Cloud Run answered 403 .*only with self_update on/);
-    expect(last.reason).toContain('The console and the host run v0.2.0');
-    expect(last.reason).toContain('the bridge is still on v0.1.0.');
+    expect(last.reason).toContain('The console and the host run v1.2.0');
+    expect(last.reason).toContain('the bridge is still on v1.1.0.');
     expect(last.reason).toContain(
-      `the host onto ${mirrorRef('service', 'v0.1.0')} (on the host: sudo sh -c 'echo ${mirrorRef('service', 'v0.1.0')} > /var/lib/openadlc/hostd-image' && sudo systemctl restart openadlc-hostd; on a host not renamed yet, /var/lib/fleet and fleet-hostd)`,
+      `the host onto ${mirrorRef('service', 'v1.1.0')} (on the host: sudo sh -c 'echo ${mirrorRef('service', 'v1.1.0')} > /var/lib/openadlc/hostd-image' && sudo systemctl restart openadlc-hostd; on a host not renamed yet, /var/lib/fleet and fleet-hostd)`,
     );
   });
 
@@ -932,7 +932,7 @@ describe('the roll', () => {
     world.services['openadlc-bridge']!.failNext = true;
     await world.updater().start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.last() !== null);
-    expect(world.last()).toMatchObject({ state: 'failed', step: 'bridge', to: COMMITS['v0.2.0'] });
+    expect(world.last()).toMatchObject({ state: 'failed', step: 'bridge', to: COMMITS['v1.2.0'] });
     expect(world.last()?.reason).toMatch(/the bridge's new revision did not become ready/);
     expect(world.released).toBe(1);
   });
@@ -946,15 +946,15 @@ describe('the bridge that comes up on the release', () => {
 
     // Cloud Run starts the new revision, and its bridge reads the record.
     const next = world.updater({ env: { ...world.env, K_REVISION: world.services['openadlc-bridge']!.latestCreated } });
-    expect(await next.resume()).toEqual(['this bridge runs v0.2.0, and records the update once its revision serves']);
+    expect(await next.resume()).toEqual(['this bridge runs v1.2.0, and records the update once its revision serves']);
     await until(() => world.last() !== null);
-    expect(world.last()).toMatchObject({ state: 'updated', trigger: 'console', actor: 'jane@example.com', from: COMMITS['v0.1.0'], to: COMMITS['v0.2.0'], tag: 'v0.2.0' });
-    expect(world.last()?.reason).toBe(`the console, the host and the bridge run v0.2.0: the bridge and hostd on ${TARGET.service}, the console on ${TARGET.console}`);
+    expect(world.last()).toMatchObject({ state: 'updated', trigger: 'console', actor: 'jane@example.com', from: COMMITS['v1.1.0'], to: COMMITS['v1.2.0'], tag: 'v1.2.0' });
+    expect(world.last()?.reason).toBe(`the console, the host and the bridge run v1.2.0: the bridge and hostd on ${TARGET.service}, the console on ${TARGET.console}`);
     expect(world.run()).toBeNull();
     expect(world.audits.filter((entry) => entry.action === 'openadlc.updated')).toEqual([
-      expect.objectContaining({ actor: 'jane@example.com', payload: expect.objectContaining({ from: COMMITS['v0.1.0'], to: COMMITS['v0.2.0'], tag: 'v0.2.0', outcome: 'updated' }) }),
+      expect.objectContaining({ actor: 'jane@example.com', payload: expect.objectContaining({ from: COMMITS['v1.1.0'], to: COMMITS['v1.2.0'], tag: 'v1.2.0', outcome: 'updated' }) }),
     ]);
-    expect((await next.view()).inUse).toMatchObject({ tag: 'v0.2.0' });
+    expect((await next.view()).inUse).toMatchObject({ tag: 'v1.2.0' });
   });
 
   it('records the update only once its own revision serves', async () => {
@@ -971,20 +971,20 @@ describe('the bridge that comes up on the release', () => {
     bridge.looksLeft = 4;
     world.settings.selfUpdateRun = JSON.stringify({
       phase: 'restarting',
-      tag: 'v0.2.0',
-      from: COMMITS['v0.1.0']!,
-      to: COMMITS['v0.2.0']!,
+      tag: 'v1.2.0',
+      from: COMMITS['v1.1.0']!,
+      to: COMMITS['v1.2.0']!,
       trigger: 'console',
       actor: 'jane@example.com',
       startedAt: '2026-10-21T10:00:00.000Z',
       pid: null,
-      cloud: { fromTag: 'v0.1.0', step: 'bridge', target: TARGET, previous: { console: mirrorRef('console', 'v0.1.0'), bridge: mirrorRef('service', 'v0.1.0'), service: mirrorRef('service', 'v0.1.0') }, rolled: ['console', 'host'], generation: 2 },
+      cloud: { fromTag: 'v1.1.0', step: 'bridge', target: TARGET, previous: { console: mirrorRef('console', 'v1.1.0'), bridge: mirrorRef('service', 'v1.1.0'), service: mirrorRef('service', 'v1.1.0') }, rolled: ['console', 'host'], generation: 2 },
     } satisfies CloudSelfUpdateRun);
     const next = world.updater({ env: { ...world.env, K_REVISION: 'openadlc-bridge-00002' } });
     await next.resume();
     expect(world.last()).toBeNull();
     await until(() => world.last() !== null);
-    expect(world.last()).toMatchObject({ state: 'updated', tag: 'v0.2.0' });
+    expect(world.last()).toMatchObject({ state: 'updated', tag: 'v1.2.0' });
     expect(world.recordedWhileServing).toEqual([true]);
   });
 
@@ -1002,24 +1002,24 @@ describe('the bridge that comes up on the release', () => {
     bridge.failNext = true;
     const run: CloudSelfUpdateRun = {
       phase: 'restarting',
-      tag: 'v0.2.0',
-      from: COMMITS['v0.1.0']!,
-      to: COMMITS['v0.2.0']!,
+      tag: 'v1.2.0',
+      from: COMMITS['v1.1.0']!,
+      to: COMMITS['v1.2.0']!,
       trigger: 'schedule',
       actor: 'schedule',
       startedAt: '2026-10-21T10:00:00.000Z',
       pid: null,
-      cloud: { fromTag: 'v0.1.0', step: 'bridge', target: TARGET, previous: { console: mirrorRef('console', 'v0.1.0'), bridge: mirrorRef('service', 'v0.1.0'), service: mirrorRef('service', 'v0.1.0') }, rolled: ['console', 'host'], generation: 2 },
+      cloud: { fromTag: 'v1.1.0', step: 'bridge', target: TARGET, previous: { console: mirrorRef('console', 'v1.1.0'), bridge: mirrorRef('service', 'v1.1.0'), service: mirrorRef('service', 'v1.1.0') }, rolled: ['console', 'host'], generation: 2 },
     };
     world.settings.selfUpdateRun = JSON.stringify(run);
     const old = world.updater();
-    expect((await old.resume())[0]).toMatch(/^this bridge runs .*service@sha256:.*, and follows the bridge's update to v0\.2\.0$/);
+    expect((await old.resume())[0]).toMatch(/^this bridge runs .*service@sha256:.*, and follows the bridge's update to v1\.2\.0$/);
     await until(() => world.last() !== null);
     expect(world.last()).toMatchObject({ state: 'failed', step: 'bridge', actor: 'schedule' });
     // The bridge's service goes back on the image this bridge runs.
     expect(world.events).toEqual(['PATCH openadlc-bridge']);
-    expect(bridge.image).toBe(mirrorRef('service', 'v0.1.0'));
-    expect(world.last()?.reason).toContain(`the bridge's service is back on ${mirrorRef('service', 'v0.1.0')}`);
+    expect(bridge.image).toBe(mirrorRef('service', 'v1.1.0'));
+    expect(world.last()?.reason).toContain(`the bridge's service is back on ${mirrorRef('service', 'v1.1.0')}`);
   });
 
   it('goes on from where a roll was cut off, once no task runs, and rolls nothing twice', async () => {
@@ -1031,18 +1031,18 @@ describe('the bridge that comes up on the release', () => {
     console.latestCreated = console.latestReady = 'openadlc-console-00002';
     world.settings.selfUpdateRun = JSON.stringify({
       phase: 'restarting',
-      tag: 'v0.2.0',
-      from: COMMITS['v0.1.0']!,
-      to: COMMITS['v0.2.0']!,
+      tag: 'v1.2.0',
+      from: COMMITS['v1.1.0']!,
+      to: COMMITS['v1.2.0']!,
       trigger: 'console',
       actor: 'jane@example.com',
       startedAt: '2026-10-21T10:00:00.000Z',
       pid: null,
-      cloud: { fromTag: 'v0.1.0', step: 'host', target: TARGET, previous: { console: mirrorRef('console', 'v0.1.0'), bridge: mirrorRef('service', 'v0.1.0'), service: mirrorRef('service', 'v0.1.0') }, rolled: ['console'] },
+      cloud: { fromTag: 'v1.1.0', step: 'host', target: TARGET, previous: { console: mirrorRef('console', 'v1.1.0'), bridge: mirrorRef('service', 'v1.1.0'), service: mirrorRef('service', 'v1.1.0') }, rolled: ['console'] },
     } satisfies CloudSelfUpdateRun);
     world.live = [{ id: 't1', bot: 'builder', subjectRef: 'openadlc#12', kind: 'build' }];
     const update = world.updater();
-    expect(await update.resume()).toEqual(['the OpenADLC update to v0.2.0 goes on from the host once no task runs']);
+    expect(await update.resume()).toEqual(['the OpenADLC update to v1.2.0 goes on from the host once no task runs']);
     await until(() => world.run()?.phase === 'waiting');
     expect(world.holds).toHaveLength(1);
     expect(world.events).toEqual([]);
@@ -1060,19 +1060,19 @@ describe('the repository’s id', () => {
   });
 
   it('is pinned on the image the bridge runs: one made in another repository id is not the release in use', async () => {
-    world.gh.repoId = { tag: 'v0.1.0', id: '999001' };
+    world.gh.repoId = { tag: 'v1.1.0', id: '999001' };
     const view = await world.updater().view();
     expect(view.inUse).toBeNull();
-    expect(view.reason).toMatch(/made in repository id 999001, and 620legal\/OpenADLC is expected to be repository id 1408842359/);
+    expect(view.reason).toMatch(/made in repository id 999001, and orzelig\/OpenADLC is expected to be repository id 1408842359/);
   });
 
   it('is pinned on every image a run checks, and nothing rolls for one made in another repository id', async () => {
-    world.gh.repoId = { tag: 'v0.2.0', id: '999001' };
+    world.gh.repoId = { tag: 'v1.2.0', id: '999001' };
     const update = world.updater();
     await update.start({ trigger: 'console', actor: 'jane@example.com' });
     await until(() => world.last() !== null);
-    expect(world.last()).toMatchObject({ state: 'failed', step: 'images', tag: 'v0.2.0' });
-    expect(world.last()?.reason).toMatch(/made in repository id 999001, and 620legal\/OpenADLC is expected to be repository id 1408842359/);
+    expect(world.last()).toMatchObject({ state: 'failed', step: 'images', tag: 'v1.2.0' });
+    expect(world.last()?.reason).toMatch(/made in repository id 999001, and orzelig\/OpenADLC is expected to be repository id 1408842359/);
     expect(world.events).toEqual([]);
     expect((await update.view()).repositoryId).toMatchObject({ id: PROJECT_REPOSITORY_ID, source: 'project' });
   });
@@ -1081,14 +1081,14 @@ describe('the repository’s id', () => {
     world.github = { name: REPO, id: 999_001 };
     const view = await world.updater().view();
     expect(view.inUse).toBeNull();
-    expect(view.reason).toMatch(/GitHub answers 620legal\/OpenADLC with repository id 999001, and 620legal\/OpenADLC is expected to be repository id 1408842359/);
+    expect(view.reason).toMatch(/GitHub answers orzelig\/OpenADLC with repository id 999001, and orzelig\/OpenADLC is expected to be repository id 1408842359/);
   });
 
   it('says a moved repository moved, and is not followed: the module and the host name it', async () => {
     world.github = { name: 'acme/OpenADLC', id: Number(PROJECT_REPOSITORY_ID) };
     const view = await world.updater().view();
     expect(view.inUse).toBeNull();
-    expect(view.reason).toMatch(/620legal\/OpenADLC has moved to acme\/OpenADLC \(the same repository, id 1408842359\): set release_repository to acme\/OpenADLC and release_repository_id to 1408842359, pause work and run openadlc cloud apply \(it resets the host\), then openadlc cloud update --release /);
+    expect(view.reason).toMatch(/orzelig\/OpenADLC has moved to acme\/OpenADLC \(the same repository, id 1408842359\): set release_repository to acme\/OpenADLC and release_repository_id to 1408842359, pause work and run openadlc cloud apply \(it resets the host\), then openadlc cloud update --release /);
     expect(view.repositoryMove).toBeNull();
   });
 });
@@ -1116,16 +1116,141 @@ describe('what a stop says', () => {
   it('names each part on the release and each not, the command that finishes it, and what goes back', () => {
     const install = cloudInstallFrom(world.env)!.install;
     const previous = { console: 'c0', bridge: 's0', service: 's0' };
-    expect(cloudStopReason({ problem: 'it broke.', tag: 'v0.2.0', fromTag: 'v0.1.0', rolled: [], target: TARGET, previous, install })).toBe(
-      'it broke. Nothing was rolled: the console, the host and the bridge are still on v0.1.0. The install is as it was',
+    expect(cloudStopReason({ problem: 'it broke.', tag: 'v1.2.0', fromTag: 'v1.1.0', rolled: [], target: TARGET, previous, install })).toBe(
+      'it broke. Nothing was rolled: the console, the host and the bridge are still on v1.1.0. The install is as it was',
     );
-    const both = cloudStopReason({ problem: 'it broke', tag: 'v0.2.0', fromTag: 'v0.1.0', rolled: ['console', 'host'], target: TARGET, previous, install });
-    expect(both).toContain('The console and the host run v0.2.0');
-    expect(both).toContain('the bridge is still on v0.1.0. To finish: openadlc cloud update --release v0.2.0. To go back to v0.1.0, put back the console onto c0');
+    const both = cloudStopReason({ problem: 'it broke', tag: 'v1.2.0', fromTag: 'v1.1.0', rolled: ['console', 'host'], target: TARGET, previous, install });
+    expect(both).toContain('The console and the host run v1.2.0');
+    expect(both).toContain('the bridge is still on v1.1.0. To finish: openadlc cloud update --release v1.2.0. To go back to v1.1.0, put back the console onto c0');
     // s0 is no release image, as the module's hostd_image by tag is not: only removing both files brings that back.
     expect(both).toContain(
       "and the host onto the module's hostd_image, s0 (on the host: sudo rm -f /var/lib/openadlc/hostd-image /var/lib/openadlc/hostd-image.started && sudo systemctl restart openadlc-hostd;",
     );
     expect(both).toContain('(the console on ' + TARGET.console + '; hostd on ' + TARGET.service + ')');
+  });
+
+  it('puts the host back onto a release from before the transfer by the file, under the name it was published under', () => {
+    const install = cloudInstallFrom(world.env)!.install;
+    const older = `${MIRROR}/620legal/openadlc/service@${digest('service', 'v0.1.43')}`;
+    const said = cloudStopReason({ problem: 'it broke', tag: 'v0.1.44', fromTag: 'v0.1.43', rolled: ['console', 'host'], target: TARGET, previous: { console: 'c0', bridge: older, service: older }, install });
+    expect(said).toContain(`the host onto ${older} (on the host: sudo sh -c 'echo ${older} > /var/lib/openadlc/hostd-image' && sudo systemctl restart openadlc-hostd`);
+    // A fork's install has no former names: the project's old path is not its release image.
+    const fork = { ...install, repo: 'someone/fork' };
+    expect(cloudStopReason({ problem: 'it broke', tag: 'v0.1.44', fromTag: 'v0.1.43', rolled: ['host'], target: TARGET, previous: { console: 'c0', bridge: older, service: older }, install: fork })).toContain(
+      "the host onto the module's hostd_image",
+    );
+  });
+});
+
+/**
+ * A release from before OpenADLC's transfer from 620legal to orzelig, and one
+ * after it. A transfer moves the releases but not the container packages, and
+ * GitHub's attestations API answers 404 for the older images by either name,
+ * so v0.1.43's images are found at ghcr.io/620legal/openadlc and their bundles
+ * read beside them on the registry, with no sign-in; v0.1.44's are at
+ * ghcr.io/orzelig/openadlc, read from the API as before.
+ */
+describe('a release published under the repository’s former name', () => {
+  const sha = (bytes: Buffer) => `sha256:${hashOf(bytes)}`;
+  const tags = { 'v0.1.43': '4'.repeat(40), 'v0.1.44': '5'.repeat(40) } as Record<string, string>;
+  const bundleOf = (image: string, tag: string) => Buffer.from(JSON.stringify({ mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json', subject: `${image}-${tag}` }));
+  const bundleManifest = (image: string, tag: string) =>
+    Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: 'application/vnd.oci.image.manifest.v1+json', artifactType: 'application/vnd.dev.sigstore.bundle.v0.3+json', layers: [{ mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json', digest: sha(bundleOf(image, tag)) }] }));
+  const recordFor = (tag: string) => `${JSON.stringify({ format: 1, tag, commit: tags[tag], images: { service: digest('service', tag), console: digest('console', tag) } })}\n`;
+
+  function stage() {
+    const asked: { url: string; authorization: string | null }[] = [];
+    const verified: string[][] = [];
+    const githubToken = vi.fn(async () => GITHUB_TOKEN);
+    const fake = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const authorization = new Headers(init?.headers).get('authorization');
+      asked.push({ url, authorization });
+      if (url.startsWith('https://ghcr.io/token?')) return Response.json({ token: 'anonymous-pull' });
+      const download = /^https:\/\/github\.com\/orzelig\/OpenADLC\/releases\/download\/(v[0-9.]+)\/(SHA256SUMS|images\.json)$/.exec(url);
+      if (download) {
+        const tag = download[1]!;
+        if (download[2] === 'images.json') return new Response(recordFor(tag));
+        return new Response(`${hashOf(recordFor(tag))}  images.json\n`);
+      }
+      const registry = /^https:\/\/ghcr\.io\/v2\/(620legal|orzelig)\/openadlc\/(service|console)\/(manifests|blobs)\/(.+)$/.exec(url);
+      if (registry) {
+        if (authorization !== 'Bearer anonymous-pull') return new Response('', { status: 401 });
+        const [, owner, image, , reference] = registry as unknown as [string, string, string, string, string];
+        // Each release's images are only under the name it published them under.
+        const tag = Object.keys(tags).find((one) => (owner === '620legal') === (one === 'v0.1.43'))!;
+        const served = [manifest(image, tag), bundleManifest(image, tag), bundleOf(image, tag)].find((one) => sha(one) === reference);
+        if (served) return new Response(served);
+        if (reference === digest(image, tag).replace(':', '-')) {
+          return Response.json({ schemaVersion: 2, mediaType: 'application/vnd.oci.image.index.v1+json', manifests: [{ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: sha(bundleManifest(image, tag)), artifactType: 'application/vnd.dev.sigstore.bundle.v0.3+json' }] });
+        }
+        return new Response('', { status: 404 });
+      }
+      const api = /^https:\/\/api\.github\.com\/repos\/orzelig\/OpenADLC\/attestations\/(.+)$/.exec(url);
+      if (api) {
+        const asked = decodeURIComponent(api[1]!);
+        // After the transfer GitHub keeps no attestation of the older images under either name.
+        const image = (['service', 'console'] as const).find((one) => digest(one, 'v0.1.44') === asked);
+        return image ? Response.json({ attestations: [{ bundle: JSON.parse(bundleOf(image, 'v0.1.44').toString()) }] }) : Response.json({ message: 'Not Found' }, { status: 404 });
+      }
+      return new Response('', { status: 404 });
+    }) as typeof fetch;
+    const update = new CloudUpdate({
+      install: { ...cloudInstallFrom(world.env)!.install, repo: 'orzelig/OpenADLC' },
+      fetch: fake,
+      githubToken,
+      workRoot: world.home,
+      log: () => undefined,
+      run: async (command, args, options) => {
+        expect(command).toBe('gh');
+        const bundle = readFileSync(join(options.cwd, 'bundles.jsonl'), 'utf8');
+        verified.push([...args, bundle]);
+        const tag = args[args.indexOf('--source-ref') + 1]!.replace('refs/tags/', '');
+        return JSON.stringify([
+          { verificationResult: { signature: { certificate: { buildTrigger: 'push', buildConfigURI: `https://github.com/${args[args.indexOf('--repo') + 1]}/.github/workflows/release.yml@refs/tags/${tag}`, sourceRepositoryIdentifier: PROJECT_REPOSITORY_ID } } } },
+        ]);
+      },
+    });
+    return { update, asked, verified, githubToken };
+  }
+  const pin = { id: PROJECT_REPOSITORY_ID, source: 'project' as const };
+  const assets = (tag: string) => [...Object.values(releaseAssets(tag)), 'images.json'];
+
+  it('rolls onto v0.1.43 from ghcr.io/620legal/openadlc, its bundles read beside the images with no sign-in, checked as 620legal’s', async () => {
+    const { update, asked, verified, githubToken } = stage();
+    const checked = await update.verify('orzelig/OpenADLC', { tag: 'v0.1.43', assets: assets('v0.1.43') }, tags['v0.1.43']!, pin);
+    expect(checked.images).toEqual({ service: `${MIRROR}/620legal/openadlc/service@${digest('service', 'v0.1.43')}`, console: `${MIRROR}/620legal/openadlc/console@${digest('console', 'v0.1.43')}` });
+    // The pull tokens are for the paths the images were published at.
+    expect(asked.filter((one) => one.url.startsWith('https://ghcr.io/token?')).map((one) => decodeURIComponent(one.url))).toEqual(
+      expect.arrayContaining(['https://ghcr.io/token?service=ghcr.io&scope=repository:620legal/openadlc/service:pull', 'https://ghcr.io/token?scope=repository:620legal/openadlc/console:pull&service=ghcr.io']),
+    );
+    expect(asked.some((one) => one.url.includes('/orzelig/openadlc/'))).toBe(false);
+    // GitHub's API is not asked, and its token goes nowhere: only the registry's own anonymous one.
+    expect(asked.some((one) => one.url.startsWith('https://api.github.com/'))).toBe(false);
+    expect(githubToken).not.toHaveBeenCalled();
+    expect(asked.every((one) => one.authorization === null || one.authorization === 'Bearer anonymous-pull')).toBe(true);
+    for (const [n, image] of (['service', 'console'] as const).entries()) {
+      const args = verified[n]!;
+      expect(args[2]).toBe(`oci://ghcr.io/620legal/openadlc/${image}@${digest(image, 'v0.1.43')}`);
+      expect(args[args.indexOf('--repo') + 1]).toBe('620legal/OpenADLC');
+      expect(args[args.indexOf('--cert-identity') + 1]).toBe('https://github.com/620legal/OpenADLC/.github/workflows/release-build.yml@refs/heads/main');
+      expect(args.at(-1)).toBe(`${JSON.stringify(JSON.parse(bundleOf(image, 'v0.1.43').toString()))}\n`);
+    }
+  });
+
+  it('rolls onto v0.1.44 from ghcr.io/orzelig/openadlc, its bundles from the attestations API, checked as orzelig’s', async () => {
+    const { update, asked, verified } = stage();
+    const checked = await update.verify('orzelig/OpenADLC', { tag: 'v0.1.44', assets: assets('v0.1.44') }, tags['v0.1.44']!, pin);
+    expect(checked.images.service).toBe(`${MIRROR}/orzelig/openadlc/service@${digest('service', 'v0.1.44')}`);
+    expect(asked.some((one) => one.url.includes('620legal'))).toBe(false);
+    expect(asked.some((one) => one.url.startsWith('https://api.github.com/repos/orzelig/OpenADLC/attestations/'))).toBe(true);
+    expect(verified[0]![verified[0]!.indexOf('--repo') + 1]).toBe('orzelig/OpenADLC');
+  });
+
+  it('refuses v0.1.43 when a namesake made its attestation, by the same id as after the transfer', async () => {
+    const { update } = stage();
+    const run = (update as unknown as { deps: { run: (c: string, a: readonly string[], o: { cwd: string }) => Promise<string> } }).deps.run;
+    (update as unknown as { deps: { run: typeof run } }).deps.run = async (command, args, options) => (await run(command, args, options)).replace(PROJECT_REPOSITORY_ID, '999001');
+    await expect(update.verify('orzelig/OpenADLC', { tag: 'v0.1.43', assets: assets('v0.1.43') }, tags['v0.1.43']!, pin)).rejects.toThrow(/made in repository id 999001/);
   });
 });

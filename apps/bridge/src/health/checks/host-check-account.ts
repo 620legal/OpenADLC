@@ -5,7 +5,7 @@ import type { HealthCheck } from '../types.js';
 export const HOST_CHECK_ACCOUNT_CHECK = 'host-check-account';
 
 /** Where the steps are, for the card's button. */
-export const HOST_CHECK_DOCS_URL = 'https://github.com/620legal/OpenADLC/blob/main/docs/self-hosting.md#host-checks';
+export const HOST_CHECK_DOCS_URL = 'https://github.com/orzelig/OpenADLC/blob/main/docs/self-hosting.md#host-checks';
 
 export interface HostCheckAccountReader {
   /** Whether any repository OpenADLC works in has a host check; with none, nothing is asked of the machine. */

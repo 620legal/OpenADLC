@@ -25,6 +25,11 @@ import {
   recordsImageDigests,
   releaseAssetUrl,
   releaseImageName,
+  releaseImagePath,
+  releaseImagePaths,
+  releasePublishedUnder,
+  publishedUnderFormerName,
+  registryAttestationBundles,
   releaseImageRef,
   releaseVersion,
   safeWords,
@@ -969,18 +974,29 @@ export function releaseMirror(region: string, projectId: string, prefix: string)
   return `${region}-docker.pkg.dev/${projectId}/${prefix}-ghcr`;
 }
 
-/** A release image as the install pulls it: ghcr.io/620legal/openadlc/service@d is <mirror>/620legal/openadlc/service@d. */
-export function mirrorImage(mirror: string, repo: string, image: ReleaseImage, digest: string): string {
-  return `${mirror}/${releaseImageName(repo, image).slice(RELEASE_IMAGE_REGISTRY.length + 1)}@${digest}`;
+/**
+ * A release image as the install pulls it, under the name the release
+ * published it under (`releaseImageName`): ghcr.io/orzelig/openadlc/service@d
+ * is <mirror>/orzelig/openadlc/service@d, and v0.1.43's, from before the
+ * transfer, <mirror>/620legal/openadlc/service@d.
+ */
+export function mirrorImage(mirror: string, repo: string, image: ReleaseImage, tag: string, digest: string): string {
+  return `${mirror}/${releaseImagePath(repo, image, tag)}@${digest}`;
 }
 
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 
-/** The digest `ref` names when it is that release image through that mirror, or null for any other reference. */
+/**
+ * The digest `ref` names when it is that release image through that mirror,
+ * under any name a release of `repo` may be under (`releaseImagePaths`), or
+ * null for any other reference: what an install runs can be a release from
+ * before a transfer.
+ */
 export function mirrorDigest(ref: string, mirror: string, repo: string, image: ReleaseImage): string | null {
   const at = ref.lastIndexOf('@');
   const digest = ref.slice(at + 1);
-  return at > 0 && DIGEST.test(digest) && ref === mirrorImage(mirror, repo, image, digest) ? digest : null;
+  if (at <= 0 || !DIGEST.test(digest)) return null;
+  return releaseImagePaths(repo).some((path) => ref === `${mirror}/${path}/${image}@${digest}`) ? digest : null;
 }
 
 export interface HttpAnswer {
@@ -1026,9 +1042,9 @@ function said(answer: GcloudResult): string {
  * the digest, and Cloud Run and `docker pull` refuse bytes that do not hash
  * to it.
  */
-async function manifestDigest(repo: string, image: ReleaseImage, reference: string, get: ReleaseRunners['get']): Promise<string> {
-  const name = releaseImageName(repo, image).slice(RELEASE_IMAGE_REGISTRY.length + 1);
-  const ref = DIGEST.test(reference) ? `${releaseImageName(repo, image)}@${reference}` : releaseImageRef(repo, image, reference);
+async function manifestDigest(repo: string, image: ReleaseImage, tag: string, reference: string, get: ReleaseRunners['get']): Promise<string> {
+  const name = releaseImagePath(repo, image, tag);
+  const ref = DIGEST.test(reference) ? `${releaseImageName(repo, image, tag)}@${reference}` : releaseImageRef(repo, image, reference);
   const issued = await get(`https://ghcr.io/token?scope=${encodeURIComponent(`repository:${name}:pull`)}&service=ghcr.io`, {});
   let token: unknown;
   try {
@@ -1048,7 +1064,7 @@ async function manifestDigest(repo: string, image: ReleaseImage, reference: stri
 
 /** The digest a release's tag names on ghcr.io now (`manifestDigest`): what a release from before releases recorded digests is taken by. */
 export function releaseDigest(repo: string, image: ReleaseImage, tag: string, get: ReleaseRunners['get']): Promise<string> {
-  return manifestDigest(repo, image, tag, get);
+  return manifestDigest(repo, image, tag, tag, get);
 }
 
 /**
@@ -1128,11 +1144,21 @@ async function releaseCommit(repo: string, tag: string, gh: ReleaseRunners['gh']
  * Every attestation bundle GitHub's attestations API has for a digest, one
  * JSON line each, as `gh attestation verify --bundle` reads them. The API
  * answers a public repository's without a sign-in; `gh` asked for them itself,
- * or read from the registry with --bundle-from-oci, wants one.
+ * or read from the registry with --bundle-from-oci, wants one. A release
+ * published under a name the repository no longer has is not there by either
+ * name (GitHub answers 404), so its bundles are read beside its image on the
+ * registry instead, also with no sign-in (`registryAttestationBundles`).
  */
-async function attestationBundles(repo: string, image: ReleaseImage, digest: string, get: ReleaseRunners['get']): Promise<string> {
-  const subject = `${releaseImageName(repo, image)}@${digest}`;
-  const answer = await get(imageAttestationsUrl(repo, digest), { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' });
+async function attestationBundles(repo: string, image: ReleaseImage, tag: string, digest: string, get: ReleaseRunners['get']): Promise<string> {
+  const subject = `${releaseImageName(repo, image, tag)}@${digest}`;
+  if (publishedUnderFormerName(repo, tag)) {
+    const bundles = await registryAttestationBundles({ path: releaseImagePath(repo, image, tag), digest, get }).catch((error: unknown) => {
+      throw new Error(`could not read ${subject}'s attestations from ${RELEASE_IMAGE_REGISTRY}: ${message(error)}`);
+    });
+    if (bundles.length === 0) throw new Error(`${RELEASE_IMAGE_REGISTRY} has no attestation for ${subject}`);
+    return `${bundles.join('\n')}\n`;
+  }
+  const answer = await get(imageAttestationsUrl(releasePublishedUnder(repo, tag), digest), { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' });
   let listed: unknown;
   try {
     listed = (JSON.parse(answer.body.toString('utf8')) as { attestations?: unknown }).attestations;
@@ -1163,14 +1189,14 @@ async function attestationProblem(
   runners: ReleaseRunners,
   repositoryId: ExpectedRepositoryId,
 ): Promise<string | null> {
-  const lines = await attestationBundles(repo, image, digest, runners.get);
+  const lines = await attestationBundles(repo, image, tag, digest, runners.get);
   const dir = mkdtempSync(join(tmpdir(), 'openadlc-attestations-'));
   try {
     const bundle = join(dir, `${image}.jsonl`);
     writeFileSync(bundle, lines, { mode: 0o600 });
     const answer = await runners.verify([...imageAttestationCheckArgs({ repo, image, digest, tag, commit, bundle }), '--format', 'json']);
     if (answer.code === 127) return GH_MISSING;
-    if (answer.code !== 0) return `gh attestation verify refused ${releaseImageName(repo, image)}@${digest}: ${said(answer)}`;
+    if (answer.code !== 0) return `gh attestation verify refused ${releaseImageName(repo, image, tag)}@${digest}: ${said(answer)}`;
     return attestationRunProblem(answer.stdout, { repo, tag, repositoryId });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1254,11 +1280,11 @@ export async function checkedReleaseImages(
       let digest: string;
       if (recorded) {
         digest = recorded[image];
-        const unpulled = await manifestDigest(repo, image, digest, runners.get).then(
+        const unpulled = await manifestDigest(repo, image, tag, digest, runners.get).then(
           (served) => (served === digest ? null : `ghcr.io served a manifest whose digest is ${served}`),
           (error: unknown) => message(error),
         );
-        if (unpulled) return { ok: false, reason: `${image}: ${releaseImageName(repo, image)}@${digest}, the digest ${tag} recorded, cannot be pulled: ${unpulled}` };
+        if (unpulled) return { ok: false, reason: `${image}: ${releaseImageName(repo, image, tag)}@${digest}, the digest ${tag} recorded, cannot be pulled: ${unpulled}` };
       } else {
         digest = await releaseDigest(repo, image, tag, runners.get);
       }
@@ -1269,7 +1295,7 @@ export async function checkedReleaseImages(
         const now = await releaseDigest(repo, image, tag, runners.get).catch(() => null);
         if (now && now !== digest) moved.push({ tag, image, recorded: digest, now });
       }
-      pulled[image] = mirrorImage(mirror, repo, image, digest);
+      pulled[image] = mirrorImage(mirror, repo, image, tag, digest);
     }
     return { ok: true, images: { tag, commit, service: pulled.service, console: pulled.console }, moved };
   } catch (error) {

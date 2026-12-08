@@ -13,7 +13,7 @@ export type { StripId } from './how-this-works-preferences';
  * docs describe OpenADLC itself, so a link goes to OpenADLC's file on GitHub
  * whatever repository the page shows (as `RELEASE_ACCOUNT_DOCS` does).
  */
-export const DOCS_BASE = 'https://github.com/620legal/OpenADLC/blob/main/';
+export const DOCS_BASE = 'https://github.com/orzelig/OpenADLC/blob/main/';
 
 export interface HowThisWorksProps {
   strip: StripId;

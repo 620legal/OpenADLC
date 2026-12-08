@@ -47,4 +47,4 @@ jobs:
       id-token: write
       attestations: write
       packages: write
-    uses: 620legal/OpenADLC/.github/workflows/release-build.yml@main
+    uses: orzelig/OpenADLC/.github/workflows/release-build.yml@main

@@ -24,6 +24,7 @@ import {
   releaseImageName,
   releaseImageRef,
   releaseSignerIdentity,
+  PROJECT_REPOSITORY,
 } from '@openadlc/shared';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error — a plain script with no types; release-build.yml and ci.yml run it directly.
@@ -378,7 +379,7 @@ describe('release.yml', () => {
     expect(release.permissions).toEqual({});
     expect(Object.keys(release.jobs)).toEqual(['release']);
     const job = release.jobs.release!;
-    expect(job.uses).toBe('620legal/OpenADLC/.github/workflows/release-build.yml@main');
+    expect(job.uses).toBe('orzelig/OpenADLC/.github/workflows/release-build.yml@main');
     expect(job.steps).toBeUndefined();
     expect(job.with).toBeUndefined();
     expect(job.secrets).toBeUndefined();
@@ -741,7 +742,7 @@ describe('publish and build, run', () => {
    * anywhere else, or attested another digest, would publish releases every
    * cloud install refused.
    */
-  const REPO = '620legal/OpenADLC';
+  const REPO = 'orzelig/OpenADLC';
   const SHA = 'a'.repeat(40);
   const DIGESTS = { service: `sha256:${'1'.repeat(64)}`, console: `sha256:${'2'.repeat(64)}` } as const;
   const stepNamed = (job: string, name: string) => {
@@ -813,7 +814,7 @@ describe('publish and build, run', () => {
     const files = { ...tarballs, SHA256SUMS: sumsOf(tarballs) };
     const docker = [
       'case "$1" in',
-      '  load) echo "Loaded image: ${LOADED:-ghcr.io/620legal/openadlc}/$(basename "$4" .tar):v0.2.0" ;;',
+      '  load) echo "Loaded image: ${LOADED:-ghcr.io/orzelig/openadlc}/$(basename "$4" .tar):v0.2.0" ;;',
       '  image) echo "${PLATFORM:-linux/amd64}" ;;',
       'esac',
     ].join('\n');
@@ -1074,7 +1075,7 @@ describe('the attestation check, everywhere it is written', () => {
     }).verifyRelease({ tag: '$TAG', commit: '$SHA' });
     const inCount = asked.find((args) => args[1] === 'attestation') ?? [];
     const placeholders = (args: string[]) =>
-      args.map((word) => word.replace('620legal/OpenADLC', '$REPO').replace(/\$tag/g, '$TAG').replace('$commit', '$SHA'));
+      args.map((word) => word.replace('orzelig/OpenADLC', '$REPO').replace(/\$tag/g, '$TAG').replace('$commit', '$SHA'));
     expect(flags(inPublish)).toEqual([
       '--repo',
       '$REPO',
@@ -1107,8 +1108,8 @@ describe('the other workflows', () => {
   it('call no workflow of this repository but release-build.yml, and only from release.yml', () => {
     for (const file of FILES) {
       const text = readFileSync(join(WORKFLOWS, file), 'utf8');
-      const calls = [...text.matchAll(/^\s*uses:\s*(620legal\/OpenADLC\/\S+)/gm)].map((match) => match[1]);
-      expect(calls, file).toEqual(file === 'release.yml' ? ['620legal/OpenADLC/.github/workflows/release-build.yml@main'] : []);
+      const calls = [...text.matchAll(/^\s*uses:\s*(orzelig\/OpenADLC\/\S+)/gm)].map((match) => match[1]);
+      expect(calls, file).toEqual(file === 'release.yml' ? ['orzelig/OpenADLC/.github/workflows/release-build.yml@main'] : []);
     }
   });
 });
@@ -1130,7 +1131,8 @@ describe('a release, as release-build.yml makes it and self-update takes it', ()
   it('is signed by the workflow whose identity an install trusts, for the tags it takes', () => {
     expect(FILES).toContain(RELEASE_WORKFLOW.split('/').at(-1));
     expect(FILES).toContain(RELEASE_SIGNER.split('/').at(-1));
-    expect(release.jobs.release?.uses).toBe(`620legal/OpenADLC/${RELEASE_SIGNER}@${RELEASE_SIGNER_REF.replace('refs/heads/', '')}`);
+    // The project's name now: the signer identity every release from here on carries, which installs check against it.
+    expect(release.jobs.release?.uses).toBe(`${PROJECT_REPOSITORY}/${RELEASE_SIGNER}@${RELEASE_SIGNER_REF.replace('refs/heads/', '')}`);
     expect(release.on.push).toEqual({ tags: [RELEASE_TAG_FILTER] });
     // The tags the workflow's checks accept are the ones self-update takes.
     for (const tag of ['v0.2.0', 'v10.0.1', 'v01.2.0', 'v0.2.0-rc.1', 'v0.2', '0.2.0']) expect(CHECKED_TAG.test(tag), tag).toBe(RELEASE_TAG.test(tag));
@@ -1160,20 +1162,20 @@ describe('a release, as release-build.yml makes it and self-update takes it', ()
 
   it('names the images and checks one with the very command self-update runs, in the docs a person reads', () => {
     const docs = readFileSync(join(ROOT, 'docs', 'self-hosting.md'), 'utf8');
-    for (const image of RELEASE_IMAGES) expect(docs).toContain(`\`${releaseImageRef('620legal/OpenADLC', image, '<tag>')}\``);
+    for (const image of RELEASE_IMAGES) expect(docs).toContain(`\`${releaseImageRef('orzelig/OpenADLC', image, '<tag>')}\``);
     const start = docs.indexOf('gh attestation verify "oci://');
     expect(start).toBeGreaterThan(-1);
     const command = docs.slice(start, docs.indexOf('\n', docs.indexOf('--predicate-type', start)));
     for (const image of RELEASE_IMAGES) {
       expect(words(command.replaceAll('$image', image)).slice(1)).toEqual(
-        imageAttestationCheckArgs({ repo: '620legal/OpenADLC', image, digest: '$digest', tag: '$tag', commit: '$commit', bundle: `${image}.sigstore.jsonl` }),
+        imageAttestationCheckArgs({ repo: 'orzelig/OpenADLC', image, digest: '$digest', tag: '$tag', commit: '$commit', bundle: `${image}.sigstore.jsonl` }),
       );
     }
     // The bundles from imageAttestationsUrl, a line each, into the file the check reads.
     const fetched = /curl -fsS "([^"]+)" \\\n\s+\| jq -c '\.attestations\[\]\.bundle' > "\$image\.sigstore\.jsonl"/.exec(docs);
     expect(fetched).not.toBeNull();
     const hex = 'a'.repeat(64);
-    expect(fetched![1]!.replace('${digest#sha256:}', hex)).toBe(imageAttestationsUrl('620legal/OpenADLC', `sha256:${hex}`));
+    expect(fetched![1]!.replace('${digest#sha256:}', hex)).toBe(imageAttestationsUrl('orzelig/OpenADLC', `sha256:${hex}`));
   });
 
   it('is the command the docs give a person', () => {
@@ -1182,7 +1184,7 @@ describe('a release, as release-build.yml makes it and self-update takes it', ()
     expect(start).toBeGreaterThan(-1);
     const command = docs.slice(start, docs.indexOf('\n', docs.indexOf('--predicate-type', start)));
     expect(words(command).slice(1)).toEqual(
-      attestationCheckArgs({ archive: 'openadlc-$tag.tar.gz', bundle: 'openadlc-$tag.tar.gz.sigstore.json', repo: '620legal/OpenADLC', tag: '$tag', commit: '$commit' }),
+      attestationCheckArgs({ archive: 'openadlc-$tag.tar.gz', bundle: 'openadlc-$tag.tar.gz.sigstore.json', repo: 'orzelig/OpenADLC', tag: '$tag', commit: '$commit' }),
     );
   });
 });
