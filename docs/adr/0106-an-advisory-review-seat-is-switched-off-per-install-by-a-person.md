@@ -49,8 +49,14 @@ Dropping any of these changes who may let a change land.
   it was switched on. A round opened at or after that time asks it, and so
   does a round opening now. A pull request already in review is not changed.
 - **Only a person switches it.**
-  - The route is an admin's (`roles.ts`). It also refuses any identity not on
-    the console's users list, including `local operator`.
+  - The route is an admin's (`roles.ts`). It also checks that the caller is
+    a person in the console (`isConsolePerson`). In the cloud, that means
+    the caller is on the console's users list. A local install is different:
+    the console and the CLI hold the same console secret and differ only by
+    the name they send. So the route accepts the console's own name
+    (`OPENADLC_IDENTITY`, or `console`). It refuses the CLI's name (`$USER`,
+    or `operator`), even when the CLI was the first admin on the list. Any
+    other name must be on the list. `local operator` is always refused.
   - `PATCH /v1/install` refuses the key.
   - No CLI command or webhook writes it.
   - Each change is audited as `review_seat.off` or `review_seat.on`, with

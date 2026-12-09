@@ -3,6 +3,8 @@ import { reviewRulesSchema } from '@openadlc/shared';
 import { Router } from './router.js';
 import {
   NOT_A_PERSON,
+  isConsolePerson,
+  localCallers,
   onUsersList,
   readReviewSeatSwitches,
   registerReviewSeatRoutes,
@@ -247,6 +249,62 @@ describe('PATCH /v1/review-seats/:seat', () => {
 
   it('refuses `local operator` even when a local install put it on the users list', async () => {
     expect(await onUsersList('local operator', async () => [{ email: 'local operator' }])).toBe(false);
+  });
+
+  describe('on a local install whose first admin is the CLI user', () => {
+    // As one real install was: the CLI reached the bridge first, so `Roles`
+    // made `zelig` the only admin, and the console still sends `console`.
+    const local = (consoleIdentity = 'console') => {
+      const store = memory();
+      const audit = vi.fn(async () => undefined);
+      const router = new Router();
+      registerReviewSeatRoutes(router, {
+        store,
+        audit,
+        reviewers: () => reviewers,
+        isPerson: (identity) =>
+          isConsolePerson(identity, { mode: 'local', list: async () => [{ email: 'zelig' }], consoleIdentity, cliIdentities: ['zelig', 'operator'] }),
+      });
+      return { store, audit, router };
+    };
+
+    it('lets the signed-in console switch a seat, and audits it as the console', async () => {
+      const { store, audit, router } = local();
+      const off = await call(router, 'PATCH', '/v1/review-seats/second-reviewer', { asked: false }, 'console');
+      expect(off.status).toBe(200);
+      expect(reviewSeatSwitchesFrom(store.value)['second-reviewer']).toMatchObject({ off: true, by: 'console' });
+      expect(audit).toHaveBeenCalledWith(expect.objectContaining({ actor: 'console', action: 'review_seat.off' }));
+    });
+
+    it('lets a console that names itself with OPENADLC_IDENTITY through', async () => {
+      const { router } = local('jane@example.com');
+      expect((await call(router, 'PATCH', '/v1/review-seats/sre', { asked: false }, 'jane@example.com')).status).toBe(200);
+    });
+
+    it.each([
+      ['the CLI, though its $USER is on the users list', 'zelig'],
+      ['the CLI with no $USER', 'operator'],
+      ['the local operator, with no identity sent', undefined],
+      ['a name neither the console sends nor on the list', 'mallory@example.com'],
+    ])('refuses %s', async (_who, identity) => {
+      const { store, audit, router } = local();
+      const refused = await call(router, 'PATCH', '/v1/review-seats/second-reviewer', { asked: false }, identity);
+      expect(refused.status).toBe(403);
+      expect(refused.body.error).toBe(NOT_A_PERSON);
+      expect(store.value).toBeNull();
+      expect(audit).not.toHaveBeenCalled();
+    });
+  });
+
+  it('decides by the users list alone in the cloud, where IAP names the person', async () => {
+    const deps = { mode: 'iap' as const, list: async () => [{ email: 'jane@example.com' }], consoleIdentity: 'console', cliIdentities: ['zelig'] };
+    expect(await isConsolePerson('jane@example.com', deps)).toBe(true);
+    expect(await isConsolePerson('console', deps)).toBe(false);
+  });
+
+  it('reads the console and CLI names from the environment openadlc up gives both', () => {
+    expect(localCallers({ USER: 'zelig' })).toEqual({ consoleIdentity: 'console', cliIdentities: ['zelig', 'operator'] });
+    expect(localCallers({ OPENADLC_IDENTITY: 'jane@example.com' }).consoleIdentity).toBe('jane@example.com');
   });
 
   it('refuses a body that does not say on or off', async () => {

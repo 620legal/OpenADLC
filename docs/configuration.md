@@ -263,7 +263,7 @@ back on, it is asked from the next review round; a pull request already in
 review is not changed. The switch is kept in the install's database
 (`reviewSeatsOff`, keyed by the seat as this file names it), so an update
 leaves it and review.yaml as they are, and a backup carries it. Only a person
-on the console's users list can switch a seat (`PATCH /v1/review-seats/<seat>`,
+signed in to the console can switch a seat (`PATCH /v1/review-seats/<seat>`,
 audited as `review_seat.off` and `review_seat.on`); the CLI and a bot are
 refused, and `PATCH /v1/install` will not write the key
 ([ADR 0106](adr/0106-an-advisory-review-seat-is-switched-off-per-install-by-a-person.md)).

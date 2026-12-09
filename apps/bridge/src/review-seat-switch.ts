@@ -209,9 +209,9 @@ export function unswitchableReason(rule: Pick<ReviewerSeat, 'seat' | 'lead' | 'l
 
 /**
  * `PATCH /v1/review-seats/:seat` with `{ asked: boolean }`. An admin's
- * (`roles.ts`), and only a person's: an identity not on the console's users
- * list — `local operator`, the CLI's `$USER` — is refused, so neither a bot,
- * the CLI nor anything GitHub sends reaches it. Every change is audited with
+ * (`roles.ts`), and only a person's in the console (`isConsolePerson`):
+ * `local operator` and the CLI's `$USER` are refused, so neither a bot, the
+ * CLI nor anything GitHub sends reaches it. Every change is audited with
  * who and when.
  */
 export function registerReviewSeatRoutes(router: Router, deps: ReviewSeatRouteDeps): void {
@@ -252,4 +252,46 @@ export async function onUsersList(identity: string, list: () => Promise<readonly
   const email = usersStore.normalizeEmail(identity);
   if (!email || email === 'local operator') return false;
   return (await list()).some((user) => usersStore.normalizeEmail(user.email) === email);
+}
+
+export interface ConsolePersonDeps {
+  mode: 'local' | 'iap';
+  list: () => Promise<readonly { email: string }[]>;
+  /**
+   * The name the local console sends: `OPENADLC_IDENTITY`, or `console` when
+   * unset (`apps/console/src/lib/identity.ts`). `openadlc up` starts the
+   * bridge and the console from the same environment, so the bridge reads the
+   * same value.
+   */
+  consoleIdentity: string;
+  /** The names the CLI sends: `$USER`, or `operator` when unset (`apps/cli/src/console-link.ts`). */
+  cliIdentities: readonly string[];
+}
+
+/** The console identity and CLI names for this process, from the environment `openadlc up` gave it. */
+export function localCallers(env: NodeJS.ProcessEnv = process.env): Pick<ConsolePersonDeps, 'consoleIdentity' | 'cliIdentities'> {
+  return { consoleIdentity: env.OPENADLC_IDENTITY ?? 'console', cliIdentities: [env.USER ?? 'operator', 'operator'] };
+}
+
+/**
+ * Whether the caller is a person in the console. In the cloud the identity is
+ * IAP's signature, so the users list decides. On a local install the console
+ * and the CLI hold the same console secret and differ only by the name they
+ * send. Checking the list alone refused the console on every install the CLI
+ * reached first: `Roles` made the CLI's `$USER` the first admin, the console
+ * sends `console`, and `roleOf` still let it through as a local admin, so
+ * every click in Settings → Crew answered 403. It also let the CLI through,
+ * because its name was on the list. So, locally, the CLI's name is refused
+ * even when it is on the list. The console's own name is accepted: a browser
+ * reaches the console's server only with a session cookie that checks. Any
+ * other name is accepted only if it is on the list.
+ */
+export async function isConsolePerson(identity: string, deps: ConsolePersonDeps): Promise<boolean> {
+  const email = usersStore.normalizeEmail(identity);
+  if (!email || email === 'local operator') return false;
+  if (deps.mode === 'local') {
+    if (deps.cliIdentities.some((name) => usersStore.normalizeEmail(name) === email)) return false;
+    if (usersStore.normalizeEmail(deps.consoleIdentity) === email) return true;
+  }
+  return onUsersList(identity, deps.list);
 }

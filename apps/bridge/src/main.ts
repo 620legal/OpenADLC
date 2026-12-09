@@ -1,5 +1,5 @@
 import { heldBySeatPause, registerSeatPauseRoutes, seatPausedReason } from './seat-pause.js';
-import { onUsersList, registerReviewSeatRoutes } from './review-seat-switch.js';
+import { isConsolePerson, localCallers, registerReviewSeatRoutes } from './review-seat-switch.js';
 import { createServer } from 'node:http';
 import { audit as auditEntry, bots, bridgeGaps, ciUsage, closePool, costs, deployRuns, inFlight, issues as issueStore, leases as leaseStore, people, recordEvent, repos, routines as routineStore, settings, spendingLimits, tasks, threads as threadStore, waitForDatabase } from '@openadlc/db';
 import { registerPauseRoutes, restorePause } from './pause-work.js';
@@ -962,10 +962,10 @@ async function main(): Promise<void> {
   // Stops the look at Needs you for a waiting merge or a stopped review (`notify-waiting.ts`).
   const stopConsoleApi = registerConsoleApi(router, deps);
   // An advisory review seat switched off and on from Settings → Crew, by a
-  // person on the console's users list, audited (`review-seat-switch.ts`).
+  // person in the console, never the CLI, audited (`review-seat-switch.ts`).
   registerReviewSeatRoutes(router, {
     reviewers: () => reviewRulesOf(config.review).reviewers,
-    isPerson: (identity) => onUsersList(identity, () => roles.list()),
+    isPerson: (identity) => isConsolePerson(identity, { mode: config.identityMode, list: () => roles.list(), ...localCallers() }),
     audit: auditEntry,
   });
   // One seat paused from Crew takes no new work; resuming it starts what that

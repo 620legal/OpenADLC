@@ -3315,6 +3315,30 @@ describe('what the bridge reads before it merges', () => {
     expect(on?.pendingOnGitHub).toEqual(['@exampleco-second', 'team maintainers']);
   });
 
+  it('keeps the GitHub request of a seat that cannot be switched, whatever the stored value names', async () => {
+    const securityByLabel = {
+      ...config,
+      review: reviewRulesSchema.parse({
+        reviewers: [
+          { seat: 'lead-reviewer', lens: 'lead', lead: true },
+          { seat: 'second-reviewer', lens: 'second' },
+          { seat: 'security-reviewer', lens: 'security', trigger: { labels: ['safety'] } },
+        ],
+      }),
+    } as BridgeConfig;
+    const { automation, appGate } = reading();
+    world.crew = [...world.crew, { id: 'b-security', name: 'security-reviewer', slot: 'security-reviewer', role: 'review_security', githubLogin: 'exampleco-security' }];
+    const security = new Automation(securityByLabel, automation['actors'], appGate as never);
+    // Written some other way than the route: the security seat is not one a person can switch off.
+    world.reviewSeatsOff = JSON.stringify({ 'security-reviewer': { off: true, by: 'jane@example.com', at: '2026-12-09T10:00:00Z' } });
+    try {
+      const facts = await security.mergeFacts({ fullName: 'exampleco/app', defaultBranch: 'main' }, { ...PULL, requestedReviewers: ['exampleco-security'] });
+      expect(facts?.pendingOnGitHub).toEqual(['@exampleco-security', 'team maintainers']);
+    } finally {
+      world.reviewSeatsOff = null;
+    }
+  });
+
   it('waits on the approval of a blocking seat its closing issue’s label asked for', async () => {
     const blocking = {
       ...config,

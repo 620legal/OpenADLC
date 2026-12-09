@@ -3039,10 +3039,15 @@ export class Automation {
     );
     // A seat switched off after GitHub was asked for its review stays asked
     // there until it posts, which it may never do; its request is not one the
-    // merge waits on, as the seat is not.
-    const switchedOff = crew.filter(
-      (bot) => (notAsked.has(bot.slot) || notAsked.has(bot.name)) && !decision.reviewers.includes(bot.name) && bot.githubLogin,
-    );
+    // merge waits on, as the seat is not. Held to `switchableReviewSeat`, as
+    // `decideReviewers` is: a stored value naming the lead, the security seat
+    // or a blocking seat leaves its request standing.
+    const configuredSeats = reviewRulesOf(this.config.review).reviewers;
+    const switchedOff = crew.filter((bot) => {
+      const seat = notAsked.has(bot.slot) ? bot.slot : notAsked.has(bot.name) ? bot.name : null;
+      const rule = seat === null ? undefined : configuredSeats.find((one) => one.seat === seat);
+      return rule !== undefined && switchableReviewSeat(rule) && !decision.reviewers.includes(bot.name) && Boolean(bot.githubLogin);
+    });
     const stillAsked = pull.requestedReviewers.filter((login) => !switchedOff.some((bot) => sameLogin(bot.githubLogin, login)));
     // Signatures enforced, a review whose signature does not check is nobody's.
     // Its failure is not a reason to count them all, as the gate would.
