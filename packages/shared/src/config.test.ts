@@ -14,6 +14,7 @@ import {
   repoConfigSchema,
   reposFileSchema,
   reviewRulesSchema,
+  switchableReviewSeat,
 } from './config.js';
 import { DEFAULT_DELIVERY_RULES, MERGE_IS_SHIPPING, deliveryRulesFrom, parseDeliveryRules, shipsByRelease, storedDeliveryRules } from './delivery-rules.js';
 
@@ -65,6 +66,19 @@ describe('review rules', () => {
   it('parses the review.yaml this repository ships', () => {
     const rules = reviewRulesSchema.parse(parseYaml(readFileSync(join(repoRoot, 'config', 'review.yaml'), 'utf8')));
     expect(leadReviewer(rules).seat).toBe('lead-reviewer');
+  });
+
+  it('lets only an advisory seat be switched off: not the lead, the security seat or a blocking seat', () => {
+    expect(switchableReviewSeat({ lead: true, lens: 'lead', blocking: false })).toBe(false);
+    expect(switchableReviewSeat({ lead: false, lens: 'security', blocking: false })).toBe(false);
+    expect(switchableReviewSeat({ lead: false, lens: 'second', blocking: true })).toBe(false);
+    expect(switchableReviewSeat({ lead: false, lens: 'second', blocking: false })).toBe(true);
+    expect(switchableReviewSeat({ lead: false, lens: 'workflows', blocking: false })).toBe(true);
+  });
+
+  it('makes the second reviewer and the SRE the switchable seats of the review.yaml this repository ships', () => {
+    const rules = reviewRulesSchema.parse(parseYaml(readFileSync(join(repoRoot, 'config', 'review.yaml'), 'utf8')));
+    expect(rules.reviewers.filter(switchableReviewSeat).map((entry) => entry.seat)).toEqual(['second-reviewer', 'sre']);
   });
 });
 

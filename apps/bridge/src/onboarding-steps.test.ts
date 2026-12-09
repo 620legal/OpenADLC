@@ -1,6 +1,41 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ONBOARDING_STEP_ALIASES, ONBOARDING_STEPS, STEP_TITLES } from '@openadlc/shared';
-import { isOrganization, setupComplete, walkthroughSteps, type WalkthroughFacts } from './onboarding.js';
+import { ONBOARDING_STEP_ALIASES, ONBOARDING_STEPS, STEP_TITLES, reviewRulesSchema } from '@openadlc/shared';
+import { isOrganization, Onboarding, setupComplete, walkthroughSteps, type WalkthroughFacts } from './onboarding.js';
+
+/** The crew and the review seats switched off, for the walkthrough read whole (`Onboarding`), as onboarding-complete.test.ts reads it. */
+const world = vi.hoisted(() => ({
+  crew: [] as { id: string; name: string; slot: string; role: string; githubLogin: string | null }[],
+  reviewSeatsOff: null as string | null,
+}));
+
+vi.mock('@openadlc/db', () => ({
+  audit: vi.fn(async () => undefined),
+  bots: {
+    listBots: vi.fn(async () => world.crew.map((bot) => ({ ...bot }))),
+    getBotByName: vi.fn(async (name: string) => world.crew.find((bot) => bot.name === name) ?? null),
+  },
+  credentials: {
+    getCredential: vi.fn(async (id: string) =>
+      world.crew.find((bot) => bot.id === id)?.githubLogin ? { githubLogin: id, status: 'active', secretRef: id, scopes: [] } : null,
+    ),
+  },
+  identities: {},
+  repos: { listRepos: vi.fn(async () => [{ id: 'repo-1', name: 'shop', fullName: 'exampleco/shop' }]) },
+  settings: {
+    allSettings: vi.fn(async () => ({ githubClientId: 'Iv1.test', webhookSecret: 'secret' })),
+    getSetting: vi.fn(async (key: string) => (key === 'reviewSeatsOff' ? world.reviewSeatsOff : null)),
+  },
+}));
+
+vi.mock('./sign-in.js', () => ({
+  signInKind: vi.fn(async () => 'refresh'),
+  signInOf: vi.fn(async (bot: { name: string }) => ({ ns: bot.name })),
+}));
+
+vi.mock('./github-accounts.js', () => ({
+  loginAvailable: vi.fn(async () => false),
+  lookUpAccount: vi.fn(async () => ({ exact: null })),
+}));
 
 /**
  * The bridge reports the same steps the console walks, in the same order.
@@ -100,5 +135,53 @@ describe('whether the owner is an organization', () => {
     const request = vi.fn(async () => ({}));
     expect(await isOrganization('@acme/x', { request } as never)).toBe(true);
     expect(request).toHaveBeenCalledWith('GET', '/orgs/%40acme%2Fx');
+  });
+});
+
+describe('a review seat a person switched off, in the walkthrough', () => {
+  const review = reviewRulesSchema.parse({
+    reviewers: [
+      { seat: 'lead-reviewer', lens: 'lead', lead: true },
+      { seat: 'second-reviewer', lens: 'second' },
+    ],
+  });
+
+  function onboarding(): Onboarding {
+    world.crew = [
+      { id: 'b-builder', name: 'builder', slot: 'builder', role: 'implement', githubLogin: 'exampleco-crew' },
+      { id: 'b-automation', name: 'automation', slot: 'automation', role: 'automation', githubLogin: 'exampleco-flow' },
+      { id: 'b-lead', name: 'tessexampleco', slot: 'lead-reviewer', role: 'review_lead', githubLogin: 'tessexampleco' },
+      // Never connected: the walkthrough asks for its account while it is asked to review.
+      { id: 'b-second', name: 'second-reviewer', slot: 'second-reviewer', role: 'review_second', githubLogin: null },
+    ];
+    const asBot = async (name: string) =>
+      world.crew.find((bot) => bot.name === name)?.githubLogin ? { request: async () => ({ permissions: { push: true } }) } : null;
+    return new Onboarding(
+      { gitHubClientId: '', webhookSecret: '', humans: [], organization: '', publicUrl: '', automationBot: null, review } as never,
+      { asBot } as never,
+    );
+  }
+
+  it('asks for no account for it, so setting up is complete without it', async () => {
+    world.reviewSeatsOff = null;
+    expect(await onboarding().complete()).toBe(false);
+
+    world.reviewSeatsOff = JSON.stringify({ 'second-reviewer': { off: true, by: 'jane@example.com', at: '2026-12-09T10:00:00Z' } });
+    try {
+      const flow = onboarding();
+      expect(await flow.complete()).toBe(true);
+      expect((await flow.view(null)).bots.map((bot) => bot.slot)).not.toContain('second-reviewer');
+    } finally {
+      world.reviewSeatsOff = null;
+    }
+  });
+
+  it('asks for the lead’s account whatever a value written some other way says', async () => {
+    world.reviewSeatsOff = JSON.stringify({ 'lead-reviewer': { off: true, by: 'jane@example.com', at: '2026-12-09T10:00:00Z' } });
+    try {
+      expect((await onboarding().view(null)).bots.map((bot) => bot.slot)).toContain('lead-reviewer');
+    } finally {
+      world.reviewSeatsOff = null;
+    }
   });
 });

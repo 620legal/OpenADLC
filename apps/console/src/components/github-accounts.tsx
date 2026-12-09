@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, useTransition } from 'react';
-import { addSeat, removeSeat } from '@/app/actions';
+import { addSeat, removeSeat, setReviewSeatAsked } from '@/app/actions';
 import { BotAvatar } from '@/components/avatar';
 import { accountIds } from '@/components/model-accounts-card';
 import { Button } from '@/components/ui/button';
@@ -244,6 +244,7 @@ export function CrewTable({
                   )}
                 </span>
               </div>
+              {bot.reviewSeat?.switchable && <ReviewSeatSwitch bot={bot} reviewSeat={bot.reviewSeat} />}
               {mine?.working && <p className="mt-1.5 text-[12px] text-muted">Saving…</p>}
               {mine?.error && <p className="mt-1.5 text-[12px] text-alarm">{mine.error}</p>}
             </div>
@@ -267,6 +268,59 @@ export function CrewTable({
           </span>
         ))}
       </p>
+    </div>
+  );
+}
+
+/**
+ * An advisory review seat switched off and on for this install. Only a seat
+ * the bridge says is switchable has one: the lead, the security seat and a
+ * blocking seat show none, and the bridge refuses them anyway. While it is
+ * off the seat is not asked to review and nothing asks for its account; it is
+ * asked again from the next review round once it is on.
+ */
+export function ReviewSeatSwitch({ bot, reviewSeat }: { bot: Pick<CrewMember, 'name'>; reviewSeat: NonNullable<CrewMember['reviewSeat']> }) {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  const asked = !reviewSeat.off;
+  const flip = (): void => {
+    setError(null);
+    startTransition(async () => {
+      const result = await safeAction(() => setReviewSeatAsked(reviewSeat.seat, !asked));
+      if (!result.ok) {
+        setError(result.error ?? 'the bridge refused it');
+        return;
+      }
+      router.refresh();
+    });
+  };
+  const since = reviewSeat.off && reviewSeat.at ? new Date(reviewSeat.at) : null;
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={asked}
+        aria-label={`${bot.name}: asked to review`}
+        disabled={pending}
+        onClick={flip}
+        className={cn(
+          'inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors',
+          'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link disabled:opacity-50',
+          asked ? 'border-signal/50 bg-signal/30' : 'border-edge-strong bg-well',
+        )}
+      >
+        <span className={cn('size-3.5 rounded-full bg-body transition-transform', asked ? 'translate-x-[18px]' : 'translate-x-[2px]')} />
+      </button>
+      <span className="text-body">Asked to review</span>
+      {reviewSeat.off && (
+        <span className="text-muted">
+          Off{since && !Number.isNaN(since.getTime()) ? ` since ${since.toLocaleDateString()}` : ''}
+          {reviewSeat.by ? `, by ${reviewSeat.by}` : ''}
+        </span>
+      )}
+      {error && <span className="w-full text-alarm">{error}</span>}
     </div>
   );
 }

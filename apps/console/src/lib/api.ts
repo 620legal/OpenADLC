@@ -454,6 +454,23 @@ export interface CrewMember {
   recent?: SeatResult[];
   /** Whether it can work: its sign-in, its account, its access, with what fixes each. Absent from an older bridge. */
   health?: SeatHealth;
+  /** Its seat in config/review.yaml, null for a bot that does not review. Absent from an older bridge. */
+  reviewSeat?: ReviewSeat | null;
+}
+
+/**
+ * A bot's review seat, as Settings → Crew shows it. Only an advisory seat is
+ * `switchable` (not the lead, the security seat or a blocking seat); while it
+ * is `off`, it is not asked to review and nothing asks for its account.
+ */
+export interface ReviewSeat {
+  /** As config/review.yaml names it, `second-reviewer`: what the switch is kept by. */
+  seat: string;
+  switchable: boolean;
+  off: boolean;
+  /** Who switched it off and when; null while it is on. */
+  by: string | null;
+  at: string | null;
 }
 
 export interface SeatPause {

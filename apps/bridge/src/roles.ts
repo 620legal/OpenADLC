@@ -272,6 +272,9 @@ export const ROUTE_ROLES: Readonly<Record<string, Role>> = {
   // A seat paused and resumed, from Crew.
   'POST /v1/crew/:bot/pause': 'admin',
   'POST /v1/crew/:bot/resume': 'admin',
+  // An advisory review seat switched off and on, from Settings → Crew; the
+  // route also refuses anyone not on the users list (`review-seat-switch.ts`).
+  'PATCH /v1/review-seats/:seat': 'admin',
   // One piece of work held, let go on, put next or cancelled, from its card (`item-controls.ts`).
   'POST /v1/items/:subject/pause': 'admin',
   'POST /v1/items/:subject/resume': 'admin',

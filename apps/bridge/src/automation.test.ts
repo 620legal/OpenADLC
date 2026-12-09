@@ -31,6 +31,8 @@ const world = vi.hoisted(() => ({
   /** The repository's host check setting, and its runs oldest first, as the bridge recorded them (#327). */
   hostCheck: null as { command: string; timeoutMinutes: number; required: boolean } | null,
   hostCheckRuns: [] as { headSha: string; state: string; reason: string | null }[],
+  /** The review seats a person switched off (`reviewSeatsOff`), as stored. */
+  reviewSeatsOff: null as string | null,
 }));
 
 vi.mock('@openadlc/db', () => ({
@@ -101,7 +103,7 @@ vi.mock('@openadlc/db', () => ({
     passesFor: vi.fn(async () => world.hostCheckRuns.filter((run) => run.state === 'passed').map((run) => run.headSha)),
     forPull: vi.fn(async () => [...world.hostCheckRuns].reverse()),
   },
-  settings: { allSettings: vi.fn(async () => ({})) },
+  settings: { allSettings: vi.fn(async () => ({})), getSetting: vi.fn(async (key: string) => (key === 'reviewSeatsOff' ? world.reviewSeatsOff : null)) },
   stageMoves: {
     record: vi.fn(async (move: { from: string | null; to: string; kind: string }) => {
       world.moves.push(move);
@@ -3298,6 +3300,45 @@ describe('what the bridge reads before it merges', () => {
     expect(appGate.standing).toHaveBeenCalledWith('exampleco/app', 'head');
   });
 
+  it('does not hold the merge for a review GitHub still asks of a seat a person switched off', async () => {
+    const { automation } = reading();
+    world.reviewSeatsOff = JSON.stringify({ 'second-reviewer': { off: true, by: 'jane@example.com', at: '2026-12-09T10:00:00Z' } });
+    try {
+      const facts = await automation.mergeFacts({ fullName: 'exampleco/app', defaultBranch: 'main' }, { ...PULL, requestedReviewers: ['janedoe', 'exampleco-second'] });
+      expect(facts?.pendingOnGitHub).toEqual(['@janedoe', 'team maintainers']);
+      expect(facts?.requestedReviewers).toEqual(['lead-reviewer']);
+    } finally {
+      world.reviewSeatsOff = null;
+    }
+    // Switched on, a request it has not answered is waited on, as before.
+    const on = await automation.mergeFacts({ fullName: 'exampleco/app', defaultBranch: 'main' }, { ...PULL, requestedReviewers: ['exampleco-second'] });
+    expect(on?.pendingOnGitHub).toEqual(['@exampleco-second', 'team maintainers']);
+  });
+
+  it('keeps the GitHub request of a seat that cannot be switched, whatever the stored value names', async () => {
+    const securityByLabel = {
+      ...config,
+      review: reviewRulesSchema.parse({
+        reviewers: [
+          { seat: 'lead-reviewer', lens: 'lead', lead: true },
+          { seat: 'second-reviewer', lens: 'second' },
+          { seat: 'security-reviewer', lens: 'security', trigger: { labels: ['safety'] } },
+        ],
+      }),
+    } as BridgeConfig;
+    const { automation, appGate } = reading();
+    world.crew = [...world.crew, { id: 'b-security', name: 'security-reviewer', slot: 'security-reviewer', role: 'review_security', githubLogin: 'exampleco-security' }];
+    const security = new Automation(securityByLabel, automation['actors'], appGate as never);
+    // Written some other way than the route: the security seat is not one a person can switch off.
+    world.reviewSeatsOff = JSON.stringify({ 'security-reviewer': { off: true, by: 'jane@example.com', at: '2026-12-09T10:00:00Z' } });
+    try {
+      const facts = await security.mergeFacts({ fullName: 'exampleco/app', defaultBranch: 'main' }, { ...PULL, requestedReviewers: ['exampleco-security'] });
+      expect(facts?.pendingOnGitHub).toEqual(['@exampleco-security', 'team maintainers']);
+    } finally {
+      world.reviewSeatsOff = null;
+    }
+  });
+
   it('waits on the approval of a blocking seat its closing issue’s label asked for', async () => {
     const blocking = {
       ...config,
@@ -4889,5 +4930,113 @@ describe('a stale approval GitHub will not dismiss', () => {
     expect(words).toContain('GitHub answered: fetch failed');
     expect(words).toContain('Nothing waits on that');
     expect(words).not.toContain('write access');
+  });
+});
+
+describe('a review seat a person switched off', () => {
+  const off = (...seats: string[]) => new Set(seats);
+  const base = { changedFiles: ['.github/workflows/ci.yml', 'docs/runbooks/deploy.md'], isRevert: false, humanReviewPaths: [] };
+
+  it('is not asked, whatever its trigger: always, a label, a path or a sample', () => {
+    const blockingQa = new Automation(
+      {
+        review: reviewRulesSchema.parse({
+          reviewers: [
+            ...config.review!.reviewers,
+            { seat: 'qa', lens: 'qa', trigger: { labels: ['touches:ui'], samplePercent: 100 } },
+          ],
+        }),
+      } as BridgeConfig,
+      { asBot: async () => null } as never,
+    );
+    const asked = blockingQa.decideReviewers({ ...base, labels: ['touches:ui'], sample: 0 });
+    expect(asked.reviewers).toEqual(expect.arrayContaining(['second-reviewer', 'sre', 'qa']));
+
+    const without = blockingQa.decideReviewers({ ...base, labels: ['touches:ui'], sample: 0, seatsNotAsked: off('second-reviewer', 'sre', 'qa') });
+    expect(without.reviewers).not.toContain('second-reviewer');
+    expect(without.reviewers).not.toContain('sre');
+    expect(without.reviewers).not.toContain('qa');
+    expect(without.reviewers).toContain('lead-reviewer');
+    expect(without.reasons).not.toHaveProperty('second-reviewer');
+  });
+
+  it('is left out under the name its bot goes by, matched by the seat review.yaml names', () => {
+    const crew = [
+      { name: 'tessexampleco', slot: 'lead-reviewer' },
+      { name: 'ottoexampleco', slot: 'second-reviewer' },
+    ];
+    const decision = automation.decideReviewers({ labels: [], changedFiles: [], isRevert: false, humanReviewPaths: [], sample: 99, seatsNotAsked: off('second-reviewer') }, crew);
+    expect(decision.reviewers).toEqual(['tessexampleco']);
+  });
+
+  it('never drops the lead, the security seat or a blocking seat, whatever the set names', () => {
+    const blocking = new Automation(
+      {
+        review: reviewRulesSchema.parse({
+          reviewers: [...config.review!.reviewers, { seat: 'qa', lens: 'qa', blocking: true }],
+        }),
+      } as BridgeConfig,
+      { asBot: async () => null } as never,
+    );
+    const decision = blocking.decideReviewers({
+      labels: ['touches:security'],
+      changedFiles: [],
+      isRevert: false,
+      humanReviewPaths: [],
+      sample: 99,
+      seatsNotAsked: off('lead-reviewer', 'security-reviewer', 'qa'),
+    });
+    expect(decision.reviewers).toEqual(expect.arrayContaining(['lead-reviewer', 'security-reviewer', 'qa']));
+    expect(decision.lead).toBe('lead-reviewer');
+    expect(decision.approvers).toEqual(['lead-reviewer', 'qa']);
+  });
+
+  describe('in the gate', () => {
+    const lead = { id: 1, user: 'exampleco-lead', state: 'APPROVED', body: 'Approved.\n\n<!-- openadlc-seat:lead-reviewer -->', submittedAt: null, commitId: 'head' };
+    const two = { ...config, review: reviewRulesSchema.parse({ reviewers: [{ seat: 'lead-reviewer', lens: 'lead', lead: true }, { seat: 'second-reviewer', lens: 'second' }] }) } as BridgeConfig;
+
+    async function gate(reviewSeatsOff: string | null, roundAt: string | null = null) {
+      world.crew = [
+        { id: 'b-lead', name: 'lead-reviewer', slot: 'lead-reviewer', role: 'review_lead', githubLogin: 'exampleco-lead' },
+        { id: 'b-second', name: 'second-reviewer', slot: 'second-reviewer', role: 'review', githubLogin: 'exampleco-second' },
+      ];
+      world.events = [];
+      world.reviewSeatsOff = reviewSeatsOff;
+      world.roundAt = roundAt;
+      const github = {
+        listEveryPullFile: vi.fn(async () => ({ files: ['apps/console/src/page.tsx'], complete: true, renamedFrom: [] })),
+        listReviews: vi.fn(async () => [lead]),
+        readFileAtRef: vi.fn(async () => '# Agent notes\n\n## Human review\n\n- `config/` @janedoe\n'),
+        diffFingerprint: vi.fn(async () => 'the diff'),
+        permissionOf: vi.fn(async () => 'write'),
+        listPullHistory: vi.fn(async () => []),
+      };
+      const reading = new Automation(two, { asBot: vi.fn(async () => github) } as never);
+      reading.useCarriedHeads(async () => new Set());
+      try {
+        return await reading.reviewStanding('exampleco/app', { number: 70, draft: false, labels: [], head: { sha: 'head' }, baseRef: 'main' });
+      } finally {
+        world.reviewSeatsOff = null;
+        world.roundAt = null;
+      }
+    }
+
+    it('does not wait on a seat that is off before the lead decides', async () => {
+      const waiting = await gate(null);
+      expect(waiting.gate.state).toBe('pending');
+      expect(waiting.gate.description).toContain('second-reviewer');
+
+      const switched = await gate(JSON.stringify({ 'second-reviewer': { off: true, by: 'jane@example.com', at: '2026-12-09T10:00:00Z' } }));
+      expect(switched.gate.description).not.toContain('second-reviewer');
+      expect(switched.gate.state).toBe('success');
+    });
+
+    it('does not ask a seat switched back on in a round opened before it was, and asks it in a later one', async () => {
+      const back = JSON.stringify({ 'second-reviewer': { off: false, by: 'jane@example.com', at: '2026-12-09T12:00:00Z' } });
+      expect((await gate(back, '2026-12-09T11:00:00Z')).gate.state).toBe('success');
+      const later = await gate(back, '2026-12-09T13:00:00Z');
+      expect(later.gate.state).toBe('pending');
+      expect(later.gate.description).toContain('second-reviewer');
+    });
   });
 });

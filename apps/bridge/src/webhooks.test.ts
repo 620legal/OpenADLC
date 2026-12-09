@@ -47,6 +47,8 @@ import { REVIEW_FIRST_ROUND_FINISHED } from './reconciler.js';
 const upserts: Record<string, unknown>[] = [];
 const store = vi.hoisted(() => ({
   bots: [] as Record<string, unknown>[],
+  /** The review seats a person switched off (`reviewSeatsOff`), as stored. */
+  reviewSeatsOff: null as string | null,
   /** People in People, by the account id a delivery names (0162). */
   people: [] as { id: string; githubLogin: string; githubUserId: number; approves: boolean }[],
   qaTasks: [] as { subjectRef: string; state: string; botId?: string }[],
@@ -228,7 +230,9 @@ vi.mock('@openadlc/db', () => ({
   securityReviews: { record: vi.fn(async () => undefined) },
   settings: {
     allSettings: vi.fn(async () => (store.testingDeploy ? { testingDeploy: store.testingDeploy } : {})),
-    getSetting: vi.fn(async (key: string) => (key === 'testingDeploy' ? store.testingDeploy : key === 'humanIds' ? store.humanIds : null)),
+    getSetting: vi.fn(async (key: string) =>
+      key === 'testingDeploy' ? store.testingDeploy : key === 'humanIds' ? store.humanIds : key === 'reviewSeatsOff' ? store.reviewSeatsOff : null,
+    ),
     removeSettingJsonKey: vi.fn(async () => undefined),
   },
   tasks: {
@@ -12925,5 +12929,78 @@ describe('the security seat’s findings, from its signed review (#378)', () => 
     await deliver(webhooks);
     expect(securityReviews.record).toHaveBeenCalled();
     expect(automation.setReviewGate).toHaveBeenCalledWith(expect.objectContaining({ prNumber: 77, state: 'pending', description: 'waiting on sydney' }));
+  });
+});
+
+describe('a review seat a person switched off, when a pull request opens', () => {
+  const HEAD = 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00';
+  const PULL = {
+    number: 12,
+    title: 'Tidy the console',
+    user: { login: 'janedoe' },
+    author_association: 'OWNER',
+    draft: false,
+    head: { sha: HEAD, ref: 'janedoe/tidy', repo: { full_name: 'janedoe/openadlc' } },
+    base: { ref: 'main' },
+    labels: [],
+    html_url: 'https://github.test/janedoe/openadlc/pull/12',
+  };
+  const SECOND = 'openadlc-vega-janedoe';
+
+  async function open(reviewSeatsOff: string | null) {
+    store.bots = [
+      { id: 'bot-lead', name: 'openadlc-sydney-janedoe', slot: 'lead-reviewer', role: 'review_lead', githubLogin: 'openadlc-sydney-janedoe' },
+      { id: 'bot-second', name: SECOND, slot: 'second-reviewer', role: 'review_second', githubLogin: SECOND },
+    ];
+    store.reviewSeatsOff = reviewSeatsOff;
+    const github = {
+      listPullCommits: vi.fn(async () => [{ sha: HEAD, authorLogin: 'janedoe', authorEmail: 'jane@example.com', authorName: 'Jane' }]),
+      setCommitStatus: vi.fn(async () => undefined),
+      listPullFiles: vi.fn(async () => ['apps/console/src/page.tsx']),
+      listEveryPullFile: vi.fn(async () => ({ files: ['apps/console/src/page.tsx'], complete: true, renamedFrom: [] })),
+      listReviews: vi.fn(async () => []),
+      readFileAtRef: vi.fn(async () => '# Agent notes\n\n## Human review\n\n- `config/` @janedoe\n'),
+      requestReviewers: vi.fn(async () => undefined),
+      getPullRequest: vi.fn(async () => ({ labels: [] })),
+      addLabels: vi.fn(async () => undefined),
+      removeLabel: vi.fn(async () => undefined),
+      removeReviewRequest: vi.fn(async () => undefined),
+      diffFingerprint: vi.fn(async () => 'the diff'),
+    };
+    const config = {
+      automationBot: null,
+      humans: [],
+      review: {
+        reviewers: [
+          { seat: 'lead-reviewer', lens: 'lead', lead: true, blocking: false, trigger: 'always' },
+          { seat: 'second-reviewer', lens: 'second', lead: false, blocking: false, trigger: 'always' },
+        ],
+        maxRounds: 3,
+      },
+    };
+    const automation = new Automation(config as never, { asBot: vi.fn(async () => github) } as never);
+    const taskService = taskServiceOpening(vi.fn(async () => ({ taskId: 'task-review', session: 'review-1' })));
+    const webhooks = new Webhooks(config as never, automation, {} as never, taskService as never, {} as never, { leave: vi.fn(), enter: vi.fn(), advance: vi.fn() } as never);
+    const quiet = [vi.spyOn(console, 'warn').mockImplementation(() => undefined), vi.spyOn(console, 'log').mockImplementation(() => undefined)];
+    try {
+      await webhooks.receive('pull_request', { action: 'opened', pull_request: PULL, repository: { name: 'openadlc', full_name: 'janedoe/openadlc' } } as never, `delivery-seat-${reviewSeatsOff}`);
+    } finally {
+      for (const spy of quiet) spy.mockRestore();
+      store.reviewSeatsOff = null;
+    }
+    const asked = github.requestReviewers.mock.calls.flatMap((call) => (call as unknown[])[2] as string[]);
+    return { asked, taskService };
+  }
+
+  it('does not ask it for a review or open its review task', async () => {
+    const { asked, taskService } = await open(JSON.stringify({ 'second-reviewer': { off: true, by: 'jane@example.com', at: '2026-12-09T10:00:00Z' } }));
+    expect(asked).toContain('openadlc-sydney-janedoe');
+    expect(asked).not.toContain(SECOND);
+    expect(taskService.open).not.toHaveBeenCalledWith(expect.objectContaining({ bot: SECOND }));
+  });
+
+  it('asks it again once a person switched it back on', async () => {
+    const { asked } = await open(JSON.stringify({ 'second-reviewer': { off: false, by: 'jane@example.com', at: '2026-12-09T11:00:00Z' } }));
+    expect(asked).toContain(SECOND);
   });
 });

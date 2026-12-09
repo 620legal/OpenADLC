@@ -5,10 +5,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CrewMember, GitHubAccountsView, ModelAccountRef } from '@/lib/api';
 import { ACCOUNT_GROUP_TEXT } from '@/lib/crew';
+import { setReviewSeatAsked } from '@/app/actions';
 import { CrewTable } from './github-accounts';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => undefined }) }));
-vi.mock('@/app/actions', () => ({ addSeat: vi.fn(), removeSeat: vi.fn() }));
+vi.mock('@/app/actions', () => ({ addSeat: vi.fn(), removeSeat: vi.fn(), setReviewSeatAsked: vi.fn(async () => ({ ok: true })) }));
 
 const member = (name: string, slot: string, role: string, displayName: string): CrewMember => ({
   name,
@@ -208,5 +209,68 @@ describe('moving a seat in the crew table', () => {
 
     expect(posted).toEqual([{ bot: 'qa', login: 'exampleco-crew' }]);
     expect(button('Confirm')).toBeUndefined();
+  });
+});
+
+/**
+ * An advisory review seat switched off and on from its row: the second
+ * reviewer and the SRE, as this repository's review.yaml has them. The lead
+ * and the security seat have no switch.
+ */
+describe('switching a review seat off in the crew table', () => {
+  const seat = (name: string, switchable: boolean, off = false) => ({
+    seat: name,
+    switchable,
+    off,
+    by: off ? 'jane@example.com' : null,
+    at: off ? '2026-12-09T10:00:00Z' : null,
+  });
+  const crew: CrewMember[] = [
+    { ...member('lead-reviewer', 'lead-reviewer', 'review_lead', 'Lead reviewer'), reviewSeat: seat('lead-reviewer', false) },
+    { ...member('second-reviewer', 'second-reviewer', 'review', 'Second reviewer'), reviewSeat: seat('second-reviewer', true) },
+    { ...member('security-reviewer', 'security-reviewer', 'review', 'Security reviewer'), reviewSeat: seat('security-reviewer', false) },
+    { ...member('sre', 'sre', 'sre', 'SRE'), reviewSeat: seat('sre', true, true) },
+    member('builder', 'builder', 'implement', 'Builder'),
+  ];
+
+  it('puts a switch on the advisory seats’ rows only', () => {
+    const html = renderToStaticMarkup(<CrewTable crew={crew} />);
+    const dom = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
+    const switches = [...dom.querySelectorAll('[role="switch"]')];
+    expect(switches.map((one) => one.getAttribute('aria-label'))).toEqual(
+      expect.arrayContaining(['second-reviewer: asked to review', 'sre: asked to review']),
+    );
+    expect(switches).toHaveLength(2);
+  });
+
+  it('says an off seat is off, since when and by whom', () => {
+    const html = renderToStaticMarkup(<CrewTable crew={crew} />);
+    const dom = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
+    const sre = dom.querySelector('[aria-label="sre: asked to review"]')!;
+    expect(sre.getAttribute('aria-checked')).toBe('false');
+    expect(dom.querySelector('[aria-label="second-reviewer: asked to review"]')!.getAttribute('aria-checked')).toBe('true');
+    expect(sre.parentElement!.textContent).toContain('Off since');
+    expect(sre.parentElement!.textContent).toContain('by jane@example.com');
+  });
+
+  it('asks the bridge to switch the seat by its review.yaml name', async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<CrewTable crew={crew} />));
+      const second = container.querySelector<HTMLButtonElement>('[aria-label="second-reviewer: asked to review"]')!;
+      await act(async () => second.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+      expect(vi.mocked(setReviewSeatAsked)).toHaveBeenCalledWith('second-reviewer', false);
+      const sre = container.querySelector<HTMLButtonElement>('[aria-label="sre: asked to review"]')!;
+      await act(async () => sre.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+      expect(vi.mocked(setReviewSeatAsked)).toHaveBeenCalledWith('sre', true);
+    } finally {
+      act(() => root.unmount());
+      document.body.innerHTML = '';
+    }
   });
 });

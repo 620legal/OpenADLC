@@ -9,6 +9,7 @@ import {
   leadReviewer,
   resolveBotRef,
   reviewRulesSchema,
+  switchableReviewSeat,
   type ReviewRules,
   type ReviewerSeat,
   type StageKey,
@@ -45,6 +46,7 @@ import { asAutomation, automationBot } from './automation-bot.js';
 import { effectiveConfig } from './effective-config.js';
 import { latestByName, verdictFor } from './merge-line.js';
 import { REVERT_BRANCH_PREFIX } from './task-service.js';
+import { readReviewSeatSwitches, seatsNotAsked } from './review-seat-switch.js';
 
 export interface ReviewerDecision {
   /** Every seat asked, the lead among them. */
@@ -2166,15 +2168,28 @@ export class Automation {
        * `ciKeysChanged` counts one it cannot read.
        */
       ciKeysChanged?: readonly string[];
+      /**
+       * The seats a person switched off in Settings → Crew, as review.yaml
+       * names them (`seatsNotAsked`, `review-seat-switch.ts`). One here is not
+       * asked whatever its trigger, so the gate and the merge do not wait on
+       * it. Only an advisory seat is ever left out: a value naming the lead,
+       * the security seat or a blocking seat is ignored.
+       */
+      seatsNotAsked?: ReadonlySet<string>;
     },
     crew: readonly { name: string; slot: string }[] = [],
   ): ReviewerDecision {
     const rules = this.reviewRules(crew);
+    // The seats as review.yaml writes them, beside `rules`' entries one for
+    // one: a switch is keyed by the seat, and `rules` names the bot in it.
+    const configured = reviewRulesOf(this.config.review).reviewers;
     const lead = leadReviewer(rules);
     const reasons: Record<string, string> = {};
 
     const reviewers: string[] = [];
-    for (const entry of rules.reviewers) {
+    for (const [index, entry] of rules.reviewers.entries()) {
+      const seatAsWritten = configured[index]?.seat ?? entry.seat;
+      if (input.seatsNotAsked?.has(seatAsWritten) && switchableReviewSeat(entry)) continue;
       const why = triggeredBy(entry, input);
       if (!why || reviewers.includes(entry.seat)) continue;
       // A revert drops only the seats there by default. A seat asked for by
@@ -2507,6 +2522,8 @@ export class Automation {
         humanReviewPaths: [],
         sample: reviewSample(repoFullName, pr.number),
         ciKeysChanged: ciKeys,
+        // As `mergeFacts` reads them, so the gate waits on whom the merge will.
+        seatsNotAsked: await this.seatsNotAskedIn(repoFullName, pr.number),
       },
       crew,
     );
@@ -2697,6 +2714,24 @@ export class Automation {
     const unrecorded = reviews.some((review) => review.state.toUpperCase() === 'APPROVED' && !submitted.has(review.id));
     const history = unrecorded && client ? await (async () => client.listPullHistory(repoFullName, prNumber))().catch(() => null) : null;
     return asOfSubmittedHeads(reviews, crew, submitted, history);
+  }
+
+  /**
+   * The review.yaml seats a pull request's current round does not ask: those
+   * a person switched off, read now so the gate and the merge stop waiting on
+   * one at once, and those switched back on after the round opened, which are
+   * asked from the next (`seatsNotAsked`). Never throws: a setting or an
+   * event that cannot be read asks every seat that is not off.
+   */
+  async seatsNotAskedIn(repoFullName: string, prNumber: number | null): Promise<Set<string>> {
+    const switches = await readReviewSeatSwitches();
+    if (Object.keys(switches).length === 0) return new Set();
+    if (prNumber === null) return seatsNotAsked(switches, null);
+    const name = repoFullName.split('/')[1] ?? repoFullName;
+    const opened = await Promise.resolve()
+      .then(() => lastEventAt(REVIEW_ROUND_OPENED, { subjectRef: `${name}#${prNumber}` }))
+      .catch(() => null);
+    return seatsNotAsked(switches, opened);
   }
 
   /**
@@ -2988,6 +3023,7 @@ export class Automation {
       ciKeysChanged(files.files, (path, ref) => client.readFileIfPresent(repoFullName, path, ref), { base: repo.defaultBranch, head: pull.headSha }),
       client.listPullHistory(repoFullName, pull.number),
     ]);
+    const notAsked = await this.seatsNotAskedIn(repoFullName, pull.number);
     const decision = this.decideReviewers(
       {
         labels: pull.labels,
@@ -2997,9 +3033,22 @@ export class Automation {
         humanReviewPaths: [],
         sample: reviewSample(repoFullName, pull.number),
         ciKeysChanged: ciKeys,
+        seatsNotAsked: notAsked,
       },
       crew,
     );
+    // A seat switched off after GitHub was asked for its review stays asked
+    // there until it posts, which it may never do; its request is not one the
+    // merge waits on, as the seat is not. Held to `switchableReviewSeat`, as
+    // `decideReviewers` is: a stored value naming the lead, the security seat
+    // or a blocking seat leaves its request standing.
+    const configuredSeats = reviewRulesOf(this.config.review).reviewers;
+    const switchedOff = crew.filter((bot) => {
+      const seat = notAsked.has(bot.slot) ? bot.slot : notAsked.has(bot.name) ? bot.name : null;
+      const rule = seat === null ? undefined : configuredSeats.find((one) => one.seat === seat);
+      return rule !== undefined && switchableReviewSeat(rule) && !decision.reviewers.includes(bot.name) && Boolean(bot.githubLogin);
+    });
+    const stillAsked = pull.requestedReviewers.filter((login) => !switchedOff.some((bot) => sameLogin(bot.githubLogin, login)));
     // Signatures enforced, a review whose signature does not check is nobody's.
     // Its failure is not a reason to count them all, as the gate would.
     const attribution = this.actors.attribution;
@@ -3136,7 +3185,7 @@ export class Automation {
       // Whose approval lands it: the lead, and any seat marked blocking. The
       // others are advisory: their reviews are comments the lead read.
       requestedReviewers: decision.approvers.filter((name) => crew.find((bot) => bot.name === name)?.githubLogin),
-      pendingOnGitHub: [...pull.requestedReviewers.map((login) => `@${login}`), ...pull.requestedTeams.map((team) => `team ${team}`)],
+      pendingOnGitHub: [...stillAsked.map((login) => `@${login}`), ...pull.requestedTeams.map((team) => `team ${team}`)],
       humansRequired: humans.required,
       humanRulesUnknown: humans.rules === null,
       reviews: counted,
