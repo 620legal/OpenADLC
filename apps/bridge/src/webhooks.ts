@@ -87,6 +87,7 @@ import type { DeliveryKnowledge } from './delivery-rules.js';
 import { askPeopleAgain, awaitPeople, BotBusyError, BuilderWorkingError, crewReviewsOn, REVERT_BRANCH_PREFIX, REVIEW_START_REFUSED, reviewStartLock, SubjectClosedError, type TaskService } from './task-service.js';
 import { CI_APP, FORBIDDEN_PUSH, ciKeysChanged, contentChanged, fastPathOf, forbiddenPushGate, pullAuthorOf, reviewSample } from './automation.js';
 import { continuesBranch } from './build-left.js';
+import { readReviewSeatSwitches, seatsNotAsked } from './review-seat-switch.js';
 import { BRANCH_UPDATED_BY_LINE, DEPLOY_PATH_BRANCH_PREFIX, headInRepository, issueNumberFromBranch, issuesMergedBy, madeByLineUpdate, ownIssueOf, REVIEW_ROUND_OPENED, REVIEW_STALLED, REVIEW_SUBMITTED_ON, scopeLabelAcceptedFrom } from './work.js';
 import { shipsByMerging, testingDeployChoice } from './deploys.js';
 import type { RequestFiling } from './request-lifecycle.js';
@@ -3145,7 +3146,15 @@ export class Webhooks {
     if (resolution) {
       const crewNow = await bots.listBots();
       const leadSeat = this.automation.decideReviewers(
-        { labels, issueLabels, changedFiles, isRevert: false, humanReviewPaths: [], sample: reviewSample(repoFullName, pr.number) },
+        {
+          labels,
+          issueLabels,
+          changedFiles,
+          isRevert: false,
+          humanReviewPaths: [],
+          sample: reviewSample(repoFullName, pr.number),
+          seatsNotAsked: seatsNotAsked(await readReviewSeatSwitches(), null),
+        },
         crewNow,
       ).lead;
       await this.automation.setReviewGate({
@@ -3189,6 +3198,9 @@ export class Webhooks {
         humanReviewPaths: [],
         sample: reviewSample(repoFullName, pr.number),
         ciKeysChanged: ciKeys,
+        // A round opens here: only the seats a person switched off are left
+        // out, and one switched back on is asked again from this round.
+        seatsNotAsked: seatsNotAsked(await readReviewSeatSwitches(), null),
       },
       // The rules name seats; the tasks and requests below need who is in them.
       await bots.listBots(),

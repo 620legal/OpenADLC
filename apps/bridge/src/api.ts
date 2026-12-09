@@ -76,7 +76,7 @@ import {
   TASK_ENDINGS,
 } from '@openadlc/shared';
 import type { Actors } from './actors.js';
-import { personMayMergeOver, type Automation } from './automation.js';
+import { personMayMergeOver, reviewRulesOf, type Automation } from './automation.js';
 import type { BridgeConfig } from './config.js';
 import type { DispatchGate } from './dispatch-gate.js';
 import { subjectClosed, wasRefused, type Gates } from './gates.js';
@@ -164,6 +164,7 @@ import type { RoutineService } from './routines.js';
 import { liveRoutineRouteDeps, registerRoutineRoutes, RoutineRoutes } from './routine-routes.js';
 import { humanReviewReader } from './human-review-read.js';
 import { readSeatPauses, seatPausedReason } from './seat-pause.js';
+import { readReviewSeatSwitches, reviewSeatViewOf } from './review-seat-switch.js';
 import type { HealthAction } from '@openadlc/shared';
 import { attachmentIds, claimableFor, claimWindowStart, registerAttachmentRoutes } from './attachment-routes.js';
 import { registerDesignMemoryRoutes } from './design-memory.js';
@@ -1726,7 +1727,7 @@ export function registerConsoleApi(router: Router, deps: ApiDeps): () => void {
   registerBoardPanelRoute(router);
 
   router.get('/v1/bots', async ({ role }) => {
-    const [crew, issueList, openGates, repoList, checks, seatPauses, requestList] = await Promise.all([
+    const [crew, issueList, openGates, repoList, checks, seatPauses, seatSwitches, requestList] = await Promise.all([
       bots.listBots(),
       issues.listIssues(),
       threads.listOpenGates(),
@@ -1735,6 +1736,7 @@ export function registerConsoleApi(router: Router, deps: ApiDeps): () => void {
       // A table not there yet is no checks, not a crew page that fails.
       (async () => (deps.health ? deps.health.rows() : []))().catch(() => []),
       readSeatPauses(),
+      readReviewSeatSwitches(),
       // For what a request's task is about, and the work item it is part of.
       (async () => requests.listRequests(100))().catch(() => [] as Awaited<ReturnType<typeof requests.listRequests>>),
     ]);
@@ -1747,6 +1749,14 @@ export function registerConsoleApi(router: Router, deps: ApiDeps): () => void {
       return request ? (request.text.split('\n')[0] ?? '').slice(0, 120) || null : null;
     };
     const gated = new Set(openGates.map((gate) => gate.taskId).filter((id): id is string => Boolean(id)));
+    // Each bot's review seat, for the switch on its row in Settings → Crew. A
+    // review.yaml that cannot be read names no seat, so no row has a switch.
+    let reviewers: ReturnType<typeof reviewRulesOf>['reviewers'] = [];
+    try {
+      reviewers = config?.review ? reviewRulesOf(config.review).reviewers : [];
+    } catch {
+      reviewers = [];
+    }
     // Work on an issue labelled `openadlc:ignore`, or its pull request, is not
     // the console's: not in a seat's queue or its history. What the seat is
     // doing now still is, since that is the seat's state, and its card is where
@@ -1820,6 +1830,9 @@ export function registerConsoleApi(router: Router, deps: ApiDeps): () => void {
             // in hand and waiting, what it last finished and how, and its
             // health as one state with each reason and the way to fix it.
             seatPaused: seatPauses[bot.name] ?? null,
+            // Its review seat, if it is one: whether a person may switch it
+            // off, and who switched it off and when (`review-seat-switch.ts`).
+            reviewSeat: reviewSeatViewOf(bot, reviewers, seatSwitches),
             queue: await queueOf(bot, unfinished.filter((task) => shown(task) || task.id === current?.id), gated, titleOf),
             recent: await Promise.all(
               finished.filter(shown).map(async (task) => ({
@@ -3744,6 +3757,9 @@ export function registerConsoleApi(router: Router, deps: ApiDeps): () => void {
       // The same for a seat's pause, an item's hold and the unowned issues: a
       // resume written here skipped its audit and what a resume starts.
       if (key === 'workPausedSeats') throw new HttpFailure(400, 'pause and resume a seat with POST /v1/crew/<bot>/pause and /v1/crew/<bot>/resume, which are audited');
+      if (key === 'reviewSeatsOff') {
+        throw new HttpFailure(400, 'switch a review seat with PATCH /v1/review-seats/<seat>, which checks the seat and is audited');
+      }
       if (key === 'heldItems') throw new HttpFailure(400, 'hold and release a work item with POST /v1/items/<subject>/pause and /v1/items/<subject>/resume, which are audited');
       if (key === 'notifyKinds') throw new HttpFailure(400, 'notifyKinds is written by PUT /v1/settings/notifications, which checks each kind');
       if (key === 'unownedIssues') throw new HttpFailure(400, 'unownedIssues is kept by the intake sweep; answer each issue with POST /v1/repos/<repo>/unowned/intake, /ignore or /close');

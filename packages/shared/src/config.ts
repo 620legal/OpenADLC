@@ -308,6 +308,19 @@ export function leadReviewer(rules: Pick<ReviewRules, 'reviewers'>): ReviewerSea
 }
 
 /**
+ * Whether a person may switch this seat off for the install, from its row in
+ * Settings → Crew (`reviewSeatsOff`, docs/adr/0106). An advisory seat only:
+ * not the lead, which decides; not the security seat, which `mergeDecision`
+ * reads for a change to how CI runs; and not a `blocking` seat, whose
+ * approval a merge needs. The route, reviewer selection, the health checks,
+ * the walkthrough and the crew view all ask this one function, so a seat
+ * switchable in one is switchable in all.
+ */
+export function switchableReviewSeat(entry: Pick<ReviewerSeat, 'lead' | 'lens' | 'blocking'>): boolean {
+  return !entry.lead && entry.lens !== 'security' && !entry.blocking;
+}
+
+/**
  * YAML with no schema, for a caller that checks the shape itself. The skill
  * dry-run harness reads its scenarios this way rather than taking a `zod`
  * dependency it has no other use for.

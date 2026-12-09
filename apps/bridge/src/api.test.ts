@@ -209,6 +209,7 @@ vi.mock('@openadlc/db', () => ({
 
 import { acknowledgements, audit, bots, bridgeGaps, costs, credentials, hosts, issues,leases, modelAccounts, people, repos, requests, sessions, settings, tasks, threads, withAdvisoryLock } from '@openadlc/db';
 import { resolveHumanIdsWith } from './human-ids.js';
+import { reviewRulesSchema } from '@openadlc/shared';
 
 let hostd: Server;
 let bridge: Server;
@@ -2454,6 +2455,8 @@ describe('the pause, where it is not the pause’s own route', () => {
   it('nor a seat’s pause, an item’s hold or the unowned issues, which would skip their audit and their resume', async () => {
     for (const [key, route] of [
       ['workPausedSeats', '/v1/crew/<bot>/resume'],
+      // A review seat's switch skips the seat check and the person check.
+      ['reviewSeatsOff', '/v1/review-seats/<seat>'],
       ['heldItems', '/v1/items/<subject>/resume'],
       ['unownedIssues', '/v1/repos/<repo>/unowned/intake'],
     ] as const) {
@@ -4009,5 +4012,50 @@ describe('a repository’s release recipe, as an admin sets it (#343)', () => {
   ])('refuses %s, saying what to write', async (_name, change, said) => {
     const { releaseSettingFrom } = await import('./api.js');
     expect(() => releaseSettingFrom({ ...recipe, ...change })).toThrow(said);
+  });
+});
+
+describe('a review seat on the crew list, for its switch in Settings → Crew', () => {
+  const CREW = [
+    { id: 'bot-lead', name: 'tessexampleco', slot: 'lead-reviewer', role: 'review_lead' },
+    { id: 'bot-second', name: 'ottoexampleco', slot: 'second-reviewer', role: 'review_second' },
+    { id: 'bot-security', name: 'cipherexampleco', slot: 'security-reviewer', role: 'review_security' },
+    { id: 'bot-sre', name: 'sre', slot: 'sre', role: 'sre' },
+    { id: 'bot-builder', name: 'openadlc-atlas-janedoe', slot: 'builder', role: 'implement' },
+  ];
+
+  beforeEach(() => {
+    vi.mocked(bots.listBots).mockResolvedValueOnce(CREW as never);
+    vi.mocked(tasks.listTasks).mockResolvedValue([] as never);
+    Object.assign(sessions, { listSessions: vi.fn(async () => []) });
+    Object.assign(credentials, { getCredential: vi.fn(async () => ({ status: 'active', tokenExpiresAt: null })) });
+    // This repository's review.yaml.
+    Object.assign(apiDeps.config, {
+      review: reviewRulesSchema.parse({
+        reviewers: [
+          { seat: 'lead-reviewer', lens: 'lead', lead: true },
+          { seat: 'second-reviewer', lens: 'second' },
+          { seat: 'security-reviewer', lens: 'security', trigger: { labels: ['touches:security'] } },
+          { seat: 'sre', lens: 'workflows', trigger: { paths: ['infra/'] } },
+        ],
+      }),
+    });
+    stored.settings.reviewSeatsOff = JSON.stringify({ sre: { off: true, by: 'jane@example.com', at: '2026-12-09T10:00:00Z' } });
+  });
+
+  afterEach(() => {
+    delete (apiDeps.config as { review?: unknown }).review;
+    delete stored.settings.reviewSeatsOff;
+    vi.mocked(tasks.listTasks).mockReset();
+  });
+
+  it('makes the second reviewer and the SRE switchable, and says who switched one off', async () => {
+    const body = (await (await fetch(`${bridgeUrl}/v1/bots`)).json()) as { bots: { slot: string; reviewSeat: Record<string, unknown> | null }[] };
+    const seat = Object.fromEntries(body.bots.map((bot) => [bot.slot, bot.reviewSeat]));
+    expect(seat['lead-reviewer']).toMatchObject({ seat: 'lead-reviewer', switchable: false, off: false });
+    expect(seat['security-reviewer']).toMatchObject({ switchable: false });
+    expect(seat['second-reviewer']).toEqual({ seat: 'second-reviewer', switchable: true, off: false, by: null, at: null });
+    expect(seat.sre).toEqual({ seat: 'sre', switchable: true, off: true, by: 'jane@example.com', at: '2026-12-09T10:00:00Z' });
+    expect(seat.builder).toBeNull();
   });
 });

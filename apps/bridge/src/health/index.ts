@@ -32,7 +32,8 @@ import type { HostdClient } from '../hostd-client.js';
 import { APP_API } from '../invitation-service.js';
 import { Attribution, bodyDigest, postPath, postTarget } from '../attribution.js';
 import { asAutomation, automationBotName } from '../automation-bot.js';
-import { reviewerStandings } from '../automation.js';
+import { reviewRulesOf, reviewerStandings } from '../automation.js';
+import { readReviewSeatSwitches, withoutSwitchedOff } from '../review-seat-switch.js';
 import { defaultModelAccountDeps, listAccountModels, verifyModelAccount } from '../model-accounts.js';
 import type { RepoSetup } from '../repo-setup.js';
 import type { WebhookSetup } from '../webhook-setup.js';
@@ -147,6 +148,15 @@ export async function lastRulesApply(
  * Every check this install runs, with the real GitHub, hostd and store behind
  * them. The checks themselves take readers, so a test gives each a fake.
  */
+/** config/review.yaml's reviewers, or none when it cannot be read: then no switch drops a seat. */
+function reviewersOf(config: Pick<BridgeConfig, 'review'>): ReturnType<typeof reviewRulesOf>['reviewers'] {
+  try {
+    return config.review ? reviewRulesOf(config.review).reviewers : [];
+  } catch {
+    return [];
+  }
+}
+
 export function defaultChecks(wiring: HealthWiring): HealthCheck[] {
   const { config, actors, hostd } = wiring;
 
@@ -224,8 +234,13 @@ export function defaultChecks(wiring: HealthWiring): HealthCheck[] {
     return minted.token;
   };
 
+  // Without a review seat a person switched off: nothing asks anyone to
+  // connect, sign in or set up an account for a seat that is not asked to
+  // review (`review-seat-switch.ts`). `openadlc doctor` prints these rows.
+  const askedCrew = async () => withoutSwitchedOff(await bots.listBots(), await readReviewSeatSwitches(), reviewersOf(config));
+
   const crew = crewChecks({
-    crew: () => bots.listBots(),
+    crew: askedCrew,
     repositories,
     credential: async (bot) => ({
       kind: await signInKind(bot).catch(() => null),
@@ -368,14 +383,14 @@ export function defaultChecks(wiring: HealthWiring): HealthCheck[] {
     crew.access,
     crew.signingKey,
     commitEmailCheck({
-      crew: () => bots.listBots(),
+      crew: askedCrew,
       repositories,
       token: botToken,
       github: (token, login) => new GitHubClient({ token, actingAs: login }),
     }),
     modelAccountCheck({
       accounts: () => modelAccounts.list(),
-      crew: () => bots.listBots(),
+      crew: askedCrew,
       models: (account) => listAccountModels(account.id, modelDeps),
       login: (account) => hostd.loginStatus(account.id),
     }),

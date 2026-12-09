@@ -1,4 +1,5 @@
 import { heldBySeatPause, registerSeatPauseRoutes, seatPausedReason } from './seat-pause.js';
+import { onUsersList, registerReviewSeatRoutes } from './review-seat-switch.js';
 import { createServer } from 'node:http';
 import { audit as auditEntry, bots, bridgeGaps, ciUsage, closePool, costs, deployRuns, inFlight, issues as issueStore, leases as leaseStore, people, recordEvent, repos, routines as routineStore, settings, spendingLimits, tasks, threads as threadStore, waitForDatabase } from '@openadlc/db';
 import { registerPauseRoutes, restorePause } from './pause-work.js';
@@ -21,7 +22,7 @@ import { ProjectMapRefresher, readProjectMap } from './project-map.js';
 import { accountIdOf, accountTypeOf } from './github-accounts.js';
 import { defaultBackupDeps, registerBackupRoutes } from './backup.js';
 import { sweepExpiredUndo } from './restore-into.js';
-import { Automation, HOST_CHECK_CONTEXT } from './automation.js';
+import { Automation, HOST_CHECK_CONTEXT, reviewRulesOf } from './automation.js';
 import { BotNames } from './bot-names.js';
 import { loadBridgeConfig, retiredEnvWarning } from './config.js';
 import { Context } from './context.js';
@@ -960,6 +961,13 @@ async function main(): Promise<void> {
   };
   // Stops the look at Needs you for a waiting merge or a stopped review (`notify-waiting.ts`).
   const stopConsoleApi = registerConsoleApi(router, deps);
+  // An advisory review seat switched off and on from Settings → Crew, by a
+  // person on the console's users list, audited (`review-seat-switch.ts`).
+  registerReviewSeatRoutes(router, {
+    reviewers: () => reviewRulesOf(config.review).reviewers,
+    isPerson: (identity) => onUsersList(identity, () => roles.list()),
+    audit: auditEntry,
+  });
   // One seat paused from Crew takes no new work; resuming it starts what that
   // held: the requests intake left in line, the reviews and lead the gates wait
   // on, a dispatch for a builder, and the work only an event starts, which was

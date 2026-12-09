@@ -430,7 +430,16 @@ account that opened a pull request approve it, and the walkthrough refuses it.
 Afterwards, **Settings → GitHub → Connected accounts** lists the accounts OpenADLC
 holds and which bots use each: connect another account there (for no bot yet),
 reconnect one, or disconnect one no bot uses. **Settings → Crew** is where each
-bot is put on an account, and where its model is chosen. The bridge refuses a
+bot is put on an account, and where its model is chosen. An advisory reviewer's
+row (the second reviewer and the SRE in the shipped review.yaml; never the
+lead, the security seat or a `blocking` seat) also has an **Asked to review**
+switch: switched off, the seat is not asked to review any pull request, and no
+card, walkthrough step or `openadlc doctor` line asks you to connect or sign in
+its account, so a crew can run without one. Switched back on, it is asked from
+the next review round. The row says who switched it off and when. Only a person
+signed in to the console and on its users list can use it; each change is in
+the audit log, and config/review.yaml is not edited, so self-update still takes
+the checkout (docs/configuration.md, review.yaml). The bridge refuses a
 reviewer on the crew account (and a crew bot on the reviewers'), and an account
 whose sign-in has stopped working, whatever the page offers. No bot may be a
 person: an account that is one of the install's `humans`, or that a managed

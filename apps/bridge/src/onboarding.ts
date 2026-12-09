@@ -55,6 +55,7 @@ import { guardRefusal, liveGuardDeps, peopleOf, type AccountGuardDeps, type Pers
 import type { BotNames } from './bot-names.js';
 import type { BridgeConfig } from './config.js';
 import { reviewRulesOf } from './automation.js';
+import { readReviewSeatSwitches, withoutSwitchedOff } from './review-seat-switch.js';
 import { effectiveConfig } from './effective-config.js';
 import type { WebhookSetup } from './webhook-setup.js';
 import type { HealthRegistry } from './health/registry.js';
@@ -542,11 +543,17 @@ export class Onboarding {
       ready: live.webhookSecretConfigured,
       stale: false,
     };
-    const crew = await bots.listBots();
+    const everyone = await bots.listBots();
     const repoList = await repos.listRepos();
 
     // Anything GitHub can answer is asked rather than assumed.
-    const automation = automationBotOf(crew, live.automationBot);
+    const automation = automationBotOf(everyone, live.automationBot);
+    // Without a review seat a person switched off: the walkthrough asks no one
+    // to connect or sign in an account for a seat not asked to review
+    // (`review-seat-switch.ts`). The automation account is found among
+    // everyone, and kept whatever a switch says.
+    const asked = withoutSwitchedOff(everyone, await readReviewSeatSwitches(), this.config.review ? reviewRulesOf(this.config.review).reviewers : []);
+    const crew = everyone.filter((bot) => bot === automation || asked.includes(bot));
     const client = automation ? await this.actors.asBot(automation.name) : null;
     const organization = live.organization || null;
 

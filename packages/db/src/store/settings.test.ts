@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../client.js', () => ({ query: vi.fn(async () => []) }));
 
 import { query } from '../client.js';
-import { allSettings, mergeSettingJson, removeSettingJsonKey, setSettings, settingDigest } from './settings.js';
+import { allSettings, isSettingKey, LARGE_SETTING_KEYS, mergeSettingJson, removeSettingJsonKey, setSetting, setSettings, settingDigest } from './settings.js';
 
 beforeEach(() => {
   vi.mocked(query).mockClear();
@@ -74,5 +74,19 @@ describe('settings too large to read on every request', () => {
     expect(params).toEqual(['consoleLogo']);
 
     expect(await settingDigest('consoleLogo')).toBeNull();
+  });
+});
+
+describe('the review seats switched off', () => {
+  // Kept in the database, so an update that replaces the checkout and its
+  // config/review.yaml leaves a seat a person switched off as it was.
+  it('is a setting the store accepts, read with the rest and so carried by a backup', async () => {
+    expect(isSettingKey('reviewSeatsOff')).toBe(true);
+    expect(LARGE_SETTING_KEYS).not.toContain('reviewSeatsOff');
+
+    const value = JSON.stringify({ 'second-reviewer': { off: true, by: 'jane@example.com', at: '2026-12-09T10:00:00Z' } });
+    await setSetting('reviewSeatsOff', value, 'jane@example.com');
+    const [, params] = vi.mocked(query).mock.calls[0] ?? [];
+    expect(params).toEqual(['reviewSeatsOff', value, 'jane@example.com']);
   });
 });

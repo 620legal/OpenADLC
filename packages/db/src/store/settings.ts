@@ -107,6 +107,11 @@ export const SETTING_KEYS = [
   // Each seat a person paused, as JSON keyed by bot name: who, when, why. A paused
   // seat finishes what it is doing and takes no new work. See the bridge's `seat-pause.ts`.
   'workPausedSeats',
+  // Each advisory review seat a person switched off or back on, as JSON keyed
+  // by the seat as config/review.yaml names it: {off, by, at}. An off seat is
+  // not asked to review and nothing asks for its account; review.yaml is not
+  // edited. See the bridge's `review-seat-switch.ts`.
+  'reviewSeatsOff',
   // Open unlabeled issues the intake sweep will not take on its own, because
   // OpenADLC does not act for their author, as JSON keyed by repository name:
   // [{number, title, url, author}]. Needs you asks a person what to do. See the

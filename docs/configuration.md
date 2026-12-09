@@ -251,6 +251,23 @@ repository's sensitive paths; replace them with your repositories'. A missing
 review.yaml means the same rules as the shipped file (`DEFAULT_REVIEW` in
 `apps/bridge/src/config.ts`); a malformed one stops the bridge at start.
 
+An advisory seat can be switched off for this install without editing the
+file: its row in **Settings → Crew** has an **Asked to review** switch. Only a
+seat that is not the lead, not the security seat and not `blocking` has one
+(`switchableReviewSeat` in `packages/shared/src/config.ts`); with the shipped
+file that is the second reviewer and the SRE. While a seat is off it is not
+asked on any pull request, whatever its trigger, the gate and the merge do not
+wait on it (nor on a review GitHub still has requested of it), and no board
+card, walkthrough step or `openadlc doctor` line asks for its account. Switched
+back on, it is asked from the next review round; a pull request already in
+review is not changed. The switch is kept in the install's database
+(`reviewSeatsOff`, keyed by the seat as this file names it), so an update
+leaves it and review.yaml as they are, and a backup carries it. Only a person
+on the console's users list can switch a seat (`PATCH /v1/review-seats/<seat>`,
+audited as `review_seat.off` and `review_seat.on`); the CLI and a bot are
+refused, and `PATCH /v1/install` will not write the key
+([ADR 0106](adr/0106-an-advisory-review-seat-is-switched-off-per-install-by-a-person.md)).
+
 `maxRounds` counts every fix round run on the pull request, by any bot and
 however long ago; a round that never started does not count, and neither does
 a conflict resolution (a patch with the `resolve-conflict` skill), since no

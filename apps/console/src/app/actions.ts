@@ -721,6 +721,23 @@ export async function resumeSeat(bot: string): Promise<{ ok: boolean; error?: st
 }
 
 /**
+ * Switches an advisory review seat on or off for the install, from its row in
+ * Settings → Crew. The bridge refuses the lead, the security seat and a
+ * blocking seat, and anyone not on the console's users list, and audits each
+ * change; config/review.yaml is not edited.
+ */
+export async function setReviewSeatAsked(seat: string, asked: boolean): Promise<{ ok: boolean; error?: string }> {
+  try {
+    await call(`/v1/review-seats/${encodeURIComponent(seat)}`, 'PATCH', { asked });
+    revalidatePath('/');
+    revalidatePath('/settings');
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'could not switch it' };
+  }
+}
+
+/**
  * Which avatar a crew member shows, from /crew or Settings → Appearance: one
  * of the four marks, `initials`, or null for its engine's mark. The bridge
  * refuses any other name and audits the change, and every page that draws the
